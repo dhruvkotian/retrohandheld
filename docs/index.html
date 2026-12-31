@@ -18,8 +18,8 @@
       --panel-soft: rgba(14, 2, 5, .72);
       --edge: #5a1019;
       --edge-soft: rgba(255, 60, 70, .2);
-      --ink: #f4e9dc;
-      --ink-dim: #b9a298;
+      --ink: #fbf1e6;
+      --ink-dim: #d8c7b9;
       --sun: #d91f36;
       --coral: #ff5a45;
       --foam: #eadbc6;
@@ -46,8 +46,8 @@
       background: var(--base);
       color: var(--ink);
       font-family: var(--font-term);
-      font-size: 21px;
-      line-height: 1.42;
+      font-size: 25px;
+      line-height: 1.38;
       overflow-x: hidden;
       overflow-x: clip;
     }
@@ -199,7 +199,7 @@
       align-items: center;
       gap: 10px;
       font-family: var(--font-pixel);
-      font-size: .68rem;
+      font-size: .7rem;
       letter-spacing: .02em;
       text-decoration: none;
       color: var(--ink);
@@ -221,7 +221,7 @@
       align-items: center;
       gap: 6px;
       font-family: var(--font-pixel);
-      font-size: .58rem;
+      font-size: .62rem;
     }
 
     .nav-links a {
@@ -258,7 +258,7 @@
       gap: 8px;
       padding: 14px 18px;
       font-family: var(--font-pixel);
-      font-size: .64rem;
+      font-size: .68rem;
       line-height: 1.4;
       text-decoration: none;
       text-transform: uppercase;
@@ -315,10 +315,10 @@
     .section-num {
       display: inline-grid;
       place-items: center;
-      width: 34px;
-      height: 34px;
+      width: 38px;
+      height: 38px;
       font-family: var(--font-pixel);
-      font-size: .66rem;
+      font-size: .72rem;
       color: var(--ink);
       border: 1px solid rgba(220, 90, 100, .36);
       background: rgba(14, 2, 5, .72);
@@ -327,9 +327,9 @@
 
     .section-label {
       font-family: var(--font-pixel);
-      font-size: .56rem;
-      letter-spacing: .1em;
-      color: #ff6a6a;
+      font-size: .64rem;
+      letter-spacing: .08em;
+      color: #ff7b72;
       text-transform: uppercase;
     }
 
@@ -345,9 +345,10 @@
 
     .section-head p {
       margin: 0;
-      color: var(--ink-dim);
-      font-size: 1.15rem;
-      max-width: 72ch;
+      color: #dfcfc1;
+      font-size: 1.45rem;
+      line-height: 1.34;
+      max-width: 68ch;
     }
 
     .panel {
@@ -360,10 +361,10 @@
     .eyebrow,
     .pixel-label {
       font-family: var(--font-pixel);
-      font-size: .62rem;
-      letter-spacing: .08em;
+      font-size: .66rem;
+      letter-spacing: .06em;
       text-transform: uppercase;
-      color: #ff6a6a;
+      color: #ff7b72;
       text-shadow: 2px 2px 0 rgba(0, 0, 0, .7);
     }
 
@@ -411,10 +412,10 @@
 
     .tagline {
       margin: 0 0 22px;
-      max-width: 58ch;
-      font-size: 1.36rem;
-      line-height: 1.3;
-      color: #e4d5c6;
+      max-width: 56ch;
+      font-size: 1.58rem;
+      line-height: 1.32;
+      color: #f0e4d7;
       text-shadow: 2px 2px 0 rgba(0, 0, 0, .7);
     }
 
@@ -428,13 +429,13 @@
       margin: 0 0 24px;
       list-style: none;
       font-family: var(--font-pixel);
-      font-size: .5rem;
-      letter-spacing: .04em;
+      font-size: .56rem;
+      letter-spacing: .03em;
     }
 
     .status li {
-      padding: 8px 9px;
-      color: #d6c7b9;
+      padding: 8px 10px;
+      color: #e2d1c4;
       border: 1px solid rgba(220, 60, 70, .28);
       background: rgba(18, 3, 7, .62);
     }
@@ -458,9 +459,10 @@
 
     .hero-note {
       margin: 0;
-      max-width: 58ch;
-      color: var(--ink-dim);
-      font-size: 1.08rem;
+      max-width: 56ch;
+      color: #ddccbe;
+      font-size: 1.32rem;
+      line-height: 1.34;
       text-shadow: 2px 2px 0 rgba(0, 0, 0, .7);
     }
 
@@ -562,9 +564,9 @@
       padding-right: 22px;
       white-space: nowrap;
       font-family: var(--font-pixel);
-      font-size: .56rem;
-      letter-spacing: .08em;
-      color: #e2d1c2;
+      font-size: .62rem;
+      letter-spacing: .07em;
+      color: #eadbcd;
     }
 
     .ticker span::after {
@@ -606,12 +608,12 @@
     .tag {
       display: inline-block;
       font-family: var(--font-pixel);
-      font-size: .5rem;
+      font-size: .58rem;
       text-transform: uppercase;
-      letter-spacing: .06em;
+      letter-spacing: .04em;
       color: var(--ink);
       background: #b3121e;
-      padding: 6px 8px;
+      padding: 6px 9px;
       box-shadow: 2px 2px 0 #000;
     }
 
@@ -619,17 +621,19 @@
 
     .card h3 {
       margin: 0;
-      font-family: var(--font-pixel);
-      font-size: .86rem;
-      line-height: 1.55;
+      font-family: var(--font-term);
+      font-size: 1.6rem;
+      line-height: 1.12;
       font-weight: 400;
       color: var(--ink);
+      text-shadow: 2px 2px 0 #000;
     }
 
     .card p {
       margin: 0;
-      color: var(--ink-dim);
-      font-size: 1.08rem;
+      color: #dfcfc1;
+      font-size: 1.32rem;
+      line-height: 1.34;
     }
 
     .card-art {
@@ -650,8 +654,8 @@
     }
 
     .card-art code {
-      font-size: .92rem;
-      color: #e6d4c3;
+      font-size: 1.08rem;
+      color: #f0e1d3;
     }
 
     .spec-list {
@@ -661,18 +665,19 @@
       margin: 0;
       padding: 14px 0 0;
       border-top: 1px solid rgba(220, 80, 90, .16);
-      font-size: 1rem;
+      font-size: 1.22rem;
+      line-height: 1.3;
     }
 
     .spec-list dt {
       font-family: var(--font-pixel);
-      font-size: .5rem;
-      letter-spacing: .04em;
-      color: #ff6a6a;
-      padding-top: 4px;
+      font-size: .58rem;
+      letter-spacing: .02em;
+      color: #ff7b72;
+      padding-top: 5px;
     }
 
-    .spec-list dd { margin: 0; color: #d8c7b8; }
+    .spec-list dd { margin: 0; color: #e8d9cb; }
 
     .install-action {
       margin-top: auto;
@@ -686,7 +691,7 @@
       display: inline-block;
       max-width: 100%;
       font-family: var(--font-pixel);
-      font-size: .6rem;
+      font-size: .64rem;
       letter-spacing: .03em;
       --esp-tools-button-color: #b3121e;
       --esp-tools-button-text-color: #f4e9dc;
@@ -697,9 +702,9 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      padding: 13px 18px;
+      padding: 14px 20px;
       font-family: var(--font-pixel);
-      font-size: .6rem;
+      font-size: .66rem;
       line-height: 1.4;
       text-transform: uppercase;
       color: #f4e9dc;
@@ -727,19 +732,20 @@
       display: block;
       margin-top: 10px;
       font-family: var(--font-term);
-      font-size: 1rem;
+      font-size: 1.22rem;
       line-height: 1.3;
-      color: #ffb0a8;
+      color: #ffc0b8;
       letter-spacing: 0;
     }
 
     .note {
-      padding: 16px 18px;
+      padding: 18px 20px;
       border: 1px solid rgba(200, 30, 45, .42);
       border-left: 4px solid #d91f36;
       background: rgba(14, 2, 5, .72);
-      color: #d6c5b7;
-      font-size: 1.06rem;
+      color: #e4d4c6;
+      font-size: 1.32rem;
+      line-height: 1.36;
     }
 
     .note strong { color: var(--ink); font-weight: 400; }
@@ -767,26 +773,28 @@
 
     .feature-num {
       display: block;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
       font-family: var(--font-pixel);
-      font-size: .54rem;
-      color: #d91f36;
+      font-size: .6rem;
+      color: #ff6a6a;
       letter-spacing: .08em;
     }
 
     .feature h3 {
-      margin: 0 0 8px;
-      font-family: var(--font-pixel);
-      font-size: .68rem;
-      line-height: 1.6;
+      margin: 0 0 6px;
+      font-family: var(--font-term);
+      font-size: 1.45rem;
+      line-height: 1.18;
       font-weight: 400;
       color: var(--ink);
+      text-shadow: 2px 2px 0 #000;
     }
 
     .feature p {
       margin: 0;
-      color: var(--ink-dim);
-      font-size: 1.04rem;
+      color: #dfcfc1;
+      font-size: 1.28rem;
+      line-height: 1.34;
     }
 
     /* ---------- ritual / steps ---------- */
@@ -808,11 +816,12 @@
 
     .steps li {
       position: relative;
-      padding: 16px 18px 16px 58px;
+      padding: 18px 20px 18px 62px;
       background: var(--panel-soft);
       border: 1px solid rgba(220, 80, 90, .2);
-      color: #d8c7b8;
-      font-size: 1.08rem;
+      color: #e4d5c8;
+      font-size: 1.34rem;
+      line-height: 1.36;
       counter-increment: step;
     }
 
@@ -822,8 +831,8 @@
       left: 16px;
       top: 16px;
       font-family: var(--font-pixel);
-      font-size: .58rem;
-      color: #ff6a6a;
+      font-size: .64rem;
+      color: #ff7b72;
     }
 
     .steps strong { color: var(--ink); font-weight: 400; }
@@ -833,19 +842,21 @@
     }
 
     .control-panel h3 {
-      margin: 0 0 14px;
-      font-family: var(--font-pixel);
-      font-size: .7rem;
-      line-height: 1.6;
+      margin: 0 0 12px;
+      font-family: var(--font-term);
+      font-size: 1.6rem;
+      line-height: 1.15;
       font-weight: 400;
+      text-shadow: 2px 2px 0 #000;
     }
 
     .control-list {
       display: grid;
       gap: 10px;
       margin: 0;
-      font-size: 1.05rem;
-      color: #d8c7b8;
+      font-size: 1.3rem;
+      line-height: 1.3;
+      color: #e4d5c8;
     }
 
     .control-list div {
@@ -865,8 +876,8 @@
       text-align: center;
       padding: 3px 7px;
       font-family: var(--font-pixel);
-      font-size: .52rem;
-      color: #ffdcd7;
+      font-size: .58rem;
+      color: #ffe4df;
       background: rgba(14, 2, 5, .9);
       border: 1px solid rgba(220, 90, 100, .42);
       box-shadow: 2px 2px 0 #000;
@@ -886,27 +897,29 @@
 
     .wiring-block h3 {
       margin: 0 0 12px;
-      font-family: var(--font-pixel);
-      font-size: .7rem;
-      line-height: 1.6;
+      font-family: var(--font-term);
+      font-size: 1.55rem;
+      line-height: 1.18;
       font-weight: 400;
       color: var(--ink);
+      text-shadow: 2px 2px 0 #000;
     }
 
     .pin-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 1.02rem;
-      color: #d8c7b8;
+      font-size: 1.24rem;
+      line-height: 1.28;
+      color: #e6d7c9;
     }
 
     .pin-table caption {
       text-align: left;
       padding-bottom: 10px;
       font-family: var(--font-pixel);
-      font-size: .52rem;
-      letter-spacing: .05em;
-      color: #ff6a6a;
+      font-size: .6rem;
+      letter-spacing: .04em;
+      color: #ff7b72;
     }
 
     .pin-table th,
@@ -919,18 +932,19 @@
 
     .pin-table th {
       font-family: var(--font-pixel);
-      font-size: .5rem;
+      font-size: .58rem;
       font-weight: 400;
-      color: #b9a298;
-      letter-spacing: .04em;
+      color: #cdb8ab;
+      letter-spacing: .02em;
     }
 
     .pin-table tr:last-child td { border-bottom: 0; }
 
     .wiring-note {
       margin: 14px 0 0;
-      color: var(--ink-dim);
-      font-size: 1.02rem;
+      color: #e0d0c2;
+      font-size: 1.28rem;
+      line-height: 1.36;
     }
 
     .roadmap-list {
@@ -947,8 +961,9 @@
       padding: 16px 18px 16px 58px;
       background: var(--panel-soft);
       border: 1px solid rgba(220, 80, 90, .2);
-      color: #d8c7b8;
-      font-size: 1.06rem;
+      color: #e4d5c8;
+      font-size: 1.32rem;
+      line-height: 1.36;
       counter-increment: rm;
     }
 
@@ -958,8 +973,8 @@
       left: 16px;
       top: 16px;
       font-family: var(--font-pixel);
-      font-size: .56rem;
-      color: #ff6a6a;
+      font-size: .62rem;
+      color: #ff7b72;
     }
 
     .roadmap-list strong { color: var(--ink); font-weight: 400; }
@@ -992,8 +1007,9 @@
     .footer p {
       margin: 0;
       max-width: 52ch;
-      color: var(--ink-dim);
-      font-size: 1.1rem;
+      color: #dfcfc1;
+      font-size: 1.36rem;
+      line-height: 1.36;
     }
 
     .footer-links {
@@ -1007,7 +1023,7 @@
       padding: 10px 12px;
       text-decoration: none;
       font-family: var(--font-pixel);
-      font-size: .54rem;
+      font-size: .6rem;
       color: var(--ink);
       border: 1px solid rgba(220, 90, 100, .24);
       background: rgba(14, 2, 5, .6);
@@ -1027,16 +1043,18 @@
       margin-top: 34px;
       padding-top: 16px;
       border-top: 1px solid rgba(220, 80, 90, .16);
-      color: #9e857a;
-      font-size: 1rem;
+      color: #bda99d;
+      font-size: 1.14rem;
+      line-height: 1.3;
     }
 
     .colophon a { color: #d6c7b9; text-decoration-color: rgba(255, 90, 69, .35); }
 
     .fan-note {
       margin-top: 10px;
-      color: #806b62;
-      font-size: .94rem;
+      color: #a58f83;
+      font-size: 1.06rem;
+      line-height: 1.32;
     }
 
     .gothic-floor {
@@ -1182,7 +1200,7 @@
     }
 
     @media (max-width: 780px) {
-      body { font-size: 20px; }
+      body { font-size: 22px; }
       .section { padding: 68px 0; }
       .hero { min-height: auto; padding: 118px 0 64px; }
       .blood-moon { top: 4px; right: -22%; width: 140px; opacity: .48; }
