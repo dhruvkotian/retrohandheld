@@ -1,0 +1,107 @@
+#pragma once
+
+/* Board configuration is generated from menuconfig (Kconfig.projbuild).
+ * Defaults match the original test board (ST7735 + microSD + 10 buttons).
+ * Change pins/driver with `idf.py menuconfig` -> Retro Handheld Board
+ * Configuration. */
+
+#include "sdkconfig.h"
+
+#define BOARD_LCD_DRIVER_ST7735  1
+#define BOARD_LCD_DRIVER_ST7796S 2
+
+#if defined(CONFIG_BOARD_DISPLAY_ST7796S) && CONFIG_BOARD_DISPLAY_ST7796S
+#define BOARD_LCD_DRIVER       BOARD_LCD_DRIVER_ST7796S
+#define BOARD_LCD_PHYS_WIDTH   480
+#define BOARD_LCD_PHYS_HEIGHT  320
+#define BOARD_LCD_UI_SCALE     2
+#else
+#define BOARD_LCD_DRIVER       BOARD_LCD_DRIVER_ST7735
+#define BOARD_LCD_PHYS_WIDTH   160
+#define BOARD_LCD_PHYS_HEIGHT  128
+#define BOARD_LCD_UI_SCALE     1
+#endif
+
+/* Shared SPI2/FSPI bus for display + microSD. */
+#define PIN_SPI_SCK   CONFIG_BOARD_PIN_SPI_SCK
+#define PIN_SPI_MOSI  CONFIG_BOARD_PIN_SPI_MOSI
+#define PIN_SPI_MISO  CONFIG_BOARD_PIN_SPI_MISO
+#define PIN_SD_CS     CONFIG_BOARD_PIN_SD_CS
+
+#define PIN_LCD_CS    CONFIG_BOARD_PIN_LCD_CS
+#define PIN_LCD_DC    CONFIG_BOARD_PIN_LCD_DC
+#define PIN_LCD_RST   CONFIG_BOARD_PIN_LCD_RST
+#define PIN_LCD_BL    CONFIG_BOARD_LCD_BL
+#if defined(CONFIG_BOARD_LCD_BL_ACTIVE_HIGH) && CONFIG_BOARD_LCD_BL_ACTIVE_HIGH
+#define LCD_BL_ACTIVE_HIGH 1
+#else
+#define LCD_BL_ACTIVE_HIGH 0
+#endif
+#define LCD_SPI_HZ    CONFIG_BOARD_LCD_SPI_HZ
+#define LCD_ROTATION  CONFIG_BOARD_LCD_ROTATION
+#if defined(CONFIG_BOARD_LCD_BGR) && CONFIG_BOARD_LCD_BGR
+#define LCD_BGR 1
+#else
+#define LCD_BGR 0
+#endif
+#if defined(CONFIG_BOARD_LCD_INVERT) && CONFIG_BOARD_LCD_INVERT
+#define LCD_INVERT 1
+#else
+#define LCD_INVERT 0
+#endif
+
+#define SD_MOUNT_POINT "/sdcard"
+
+/* Touch (XPT2046 resistive, bit-banged on its own pins). */
+#if defined(CONFIG_BOARD_TOUCH_XPT2046) && CONFIG_BOARD_TOUCH_XPT2046
+#define BOARD_TOUCH_ENABLED 1
+#define PIN_TOUCH_CLK   CONFIG_BOARD_PIN_TOUCH_CLK
+#define PIN_TOUCH_CS    CONFIG_BOARD_PIN_TOUCH_CS
+#define PIN_TOUCH_DIN   CONFIG_BOARD_PIN_TOUCH_DIN
+#define PIN_TOUCH_DOUT  CONFIG_BOARD_PIN_TOUCH_DOUT
+#define PIN_TOUCH_IRQ   CONFIG_BOARD_PIN_TOUCH_IRQ
+#if defined(CONFIG_BOARD_TOUCH_SWAP_XY) && CONFIG_BOARD_TOUCH_SWAP_XY
+#define TOUCH_SWAP_XY 1
+#else
+#define TOUCH_SWAP_XY 0
+#endif
+#if defined(CONFIG_BOARD_TOUCH_INVERT_X) && CONFIG_BOARD_TOUCH_INVERT_X
+#define TOUCH_INVERT_X 1
+#else
+#define TOUCH_INVERT_X 0
+#endif
+#if defined(CONFIG_BOARD_TOUCH_INVERT_Y) && CONFIG_BOARD_TOUCH_INVERT_Y
+#define TOUCH_INVERT_Y 1
+#else
+#define TOUCH_INVERT_Y 0
+#endif
+#else
+#define BOARD_TOUCH_ENABLED 0
+#endif
+
+#define BOARD_WIFI_AP_SSID CONFIG_BOARD_WIFI_AP_SSID
+#define BOARD_WIFI_AP_PASS CONFIG_BOARD_WIFI_AP_PASS
+#if defined(CONFIG_BOARD_WIFI_STA_SSID)
+#define BOARD_WIFI_STA_SSID CONFIG_BOARD_WIFI_STA_SSID
+#else
+#define BOARD_WIFI_STA_SSID ""
+#endif
+#if defined(CONFIG_BOARD_WIFI_STA_PASS)
+#define BOARD_WIFI_STA_PASS CONFIG_BOARD_WIFI_STA_PASS
+#else
+#define BOARD_WIFI_STA_PASS ""
+#endif
+#define BOARD_WIFI_STA_TIMEOUT_MS CONFIG_BOARD_WIFI_STA_TIMEOUT_MS
+
+/* Buttons are wired directly between the GPIO and GND (active low).
+ * Internal pull-ups are enabled in buttons_init(). */
+#define PIN_BTN_UP     CONFIG_BOARD_PIN_BTN_UP
+#define PIN_BTN_DOWN   CONFIG_BOARD_PIN_BTN_DOWN
+#define PIN_BTN_LEFT   CONFIG_BOARD_PIN_BTN_LEFT
+#define PIN_BTN_RIGHT  CONFIG_BOARD_PIN_BTN_RIGHT
+#define PIN_BTN_A      CONFIG_BOARD_PIN_BTN_A
+#define PIN_BTN_B      CONFIG_BOARD_PIN_BTN_B
+#define PIN_BTN_SELECT CONFIG_BOARD_PIN_BTN_SELECT
+#define PIN_BTN_START  CONFIG_BOARD_PIN_BTN_START
+#define PIN_BTN_L      CONFIG_BOARD_PIN_BTN_L
+#define PIN_BTN_R      CONFIG_BOARD_PIN_BTN_R

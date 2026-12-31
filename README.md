@@ -1,0 +1,190 @@
+# ESP32-S3 Retro Handheld
+
+A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
+8 MB octal PSRAM) running an optimized GBA core on ESP-IDF 5.4.4.
+
+- Prebuilt firmware for two board profiles
+- Browser web flasher (ESP Web Tools) and one-command `esptool` script
+- ROM browser with menu/detail screens and launch preview
+- Save files, save states, cheats, latched fast-forward, in-game pause menu
+- WiFi ROM uploader (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
+- No-SD fallback: upload and play a ROM directly from internal flash
+- Configurable board profile (display controller, pins, touch, WiFi) via Kconfig
+
+## Install
+
+### Browser (recommended)
+
+Open the web flasher:
+
+**https://dhruvkotian.github.io/retrohandheld/**
+
+Use Chrome or Edge on desktop, connect the board over USB, and pick the profile
+matching your display. Web Serial requires HTTPS (GitHub Pages provides it) or
+localhost.
+
+The same page can be hosted on your own site (for example `dhruvkotian.dev`);
+deploy the `docs/` folder and keep the `firmware/` subfolder next to
+`index.html`.
+
+### Command line
+
+Prebuilt images are committed under `docs/firmware/<profile>/`:
+
+| Profile | Display | Touch |
+|---|---|---|
+| `st7735` | 1.8" ST7735 160×128 | none |
+| `st7796s` | 4.0" ST7796S 480×320 | XPT2046 |
+
+```bash
+# flash bootloader + partition table + app
+./scripts/flash.sh st7796s /dev/ttyACM0
+
+# optional: flash the single merged image instead
+./scripts/flash.sh st7796s /dev/ttyACM0 --merged
+```
+
+The script uses `esptool.py`/`esptool`/`python -m esptool` from your PATH or
+Python environment; install with `pip install esptool` if needed. You can also
+flash by hand with the offsets in `docs/firmware/<profile>/manifest.json`:
+
+```bash
+esptool.py --chip esp32s3 write_flash --flash_mode dio --flash_freq 80m --flash_size 16MB \
+  0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 retrohandheld.bin
+```
+
+## Using the handheld
+
+### ROMs from microSD
+
+Format a card as FAT32 and place ROMs in `/roms/*.gba`. Saves go to
+`/saves/*.sav`, save states to `/states/`, and optional cheat files to
+`/cheats/*.cht`.
+
+### WiFi uploader
+
+The device runs an HTTP upload portal:
+
+- Automatically on boot when **no SD card is mounted and no ROM is stored in flash**
+- On demand by pressing **L** in the ROM menu
+
+**SoftAP mode (prebuilt firmware):** join the WiFi network `ESP32-GBA`
+(password `retrohandheld`) and open <http://192.168.4.1/>.
+
+**Station mode (build from source):** set a 2.4 GHz SSID/password under
+`menuconfig → Retro Handheld board configuration` (or in `sdkconfig`). The
+device joins your normal network first and serves the portal on the assigned
+IP; if association fails it falls back to `ESP32-GBA`. ESP32-S3 supports
+2.4 GHz only, so use the 2.4 GHz SSID even if your laptop is on 5 GHz.
+
+Uploads go to `/roms/` on the SD card when mounted, otherwise they stream
+directly into the internal flash ROM partition (one ROM at a time; uploading
+a new one replaces the previous flash ROM). The portal also shows storage
+status, lists ROMs, and supports deleting uploaded files.
+
+### Controls
+
+All buttons are active-low to GND.
+
+| Button | Menu | In game | In-game menu |
+|---|---|---|---|
+| Up / Down | Select ROM | D-pad | Select item |
+| Left / Right | — | D-pad | Change state slot / toggle |
+| A / Start | Open ROM / confirm | A / Start | Activate item |
+| B / Select | Rescan SD / back | B / Select | Resume |
+| L | Open WiFi portal | — | — |
+| R | — | — | — |
+
+- **L + R** opens the in-game menu (pauses emulation).
+- **L + R + Start** flushes the save and restarts to the menu.
+- In-game menu items: save state, load state, cheats, fast-forward, resume,
+  save & exit. Fast-forward is latched ON/OFF and persists in NVS.
+- Touch (4.0" profile) is supported for menu/detail interaction; physical
+  buttons remain the primary gameplay and menu controls.
+
+## Hardware and wiring
+
+See [WIRING.md](WIRING.md) for both display profiles, microSD, buttons, and
+touch wiring, plus pin defaults and remapping notes.
+
+- **MCU:** ESP32-S3 N16R8 module (16 MB flash, 8 MB octal PSRAM), 240 MHz
+- **1.8" profile:** ST7735 160×128 SPI TFT, 40 MHz SPI, no touch
+- **4.0" profile:** ST7796S 480×320 SPI TFT (`VCC`, `GND`, `CS`, `RESET`, `RS`,
+  `SDA/MOSI`, `SCL`, `BL_EN`, `SDO/MISO`), XPT2046 touch
+  (`T_DCLK`, `T_CS`, `T_DIN`, `T_DOUT`, optional `PENIRQ`)
+- **Storage:** microSD breakout on the shared SPI bus (optional)
+
+> **Performance note:** a 480×320 RGB565 frame is 300 KB. Over a single SPI
+> link at 40 MHz the theoretical ceiling is ~16 fps (about 20–30 fps at
+> 80 MHz before overhead), so the 4.0" profile is best suited to lighter games
+> or partial-update work, not full-speed 60 fps. The 160×128 profile uses a
+> direct scanline path and reaches ~60 fps.
+
+## Build from source
+
+Requirements: ESP-IDF **v5.4.4** (not Arduino).
+
+```bash
+. /path/to/esp-idf-v5.4.4/export.sh
+cd retrohandheld
+
+# Option A: build a profile from clean defaults
+idf.py -B build_4in \
+  -D SDKCONFIG=$(pwd)/build_4in/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="$(pwd)/sdkconfig.defaults;$(pwd)/sdkconfig.st7796s" \
+  build
+idf.py -B build_4in -p /dev/ttyACM0 flash
+
+# Option B: interactive configuration (change display, pins, touch, WiFi)
+idf.py menuconfig   # → Retro Handheld board configuration
+idf.py build flash
+```
+
+Board configuration lives in `main/Kconfig.projbuild` and `main/board_pins.h`:
+display controller (ST7735/ST7796S), SPI pins and clock, LCD CS/DC/RST/
+backlight/rotation/BGR/invert, SD CS, all ten button pins, touch pins and
+calibration flags, and SoftAP/STA WiFi credentials. Prebuilt images contain
+no WiFi credentials; station mode is opt-in at build time.
+
+### Regenerate release firmware
+
+```bash
+. /path/to/esp-idf-v5.4.4/export.sh
+./scripts/build_release.sh
+```
+
+This builds both profiles from clean `sdkconfig.defaults` + `sdkconfig.<profile>`
+into `build_release/`, stages binaries, manifests, and SHA-256 checksums in
+`docs/firmware/`, and can be committed directly for GitHub Pages. Bump
+`version.txt` before a release.
+
+## Repository layout
+
+```
+main/                  firmware sources (emulator glue, display, touch, portal,
+                       SD, flash ROM packer, save states, cheats)
+components/gba/        optimized GBA emulator core
+scripts/build_release.sh   build both profiles + stage web flasher assets
+scripts/flash.sh           esptool wrapper for prebuilt binaries
+sdkconfig.defaults     base ESP-IDF config (no personal credentials)
+sdkconfig.st7735       ................ board profile
+sdkconfig.st7796s      ................ board profile
+docs/                  GitHub Pages web flasher and firmware assets
+```
+
+Local `sdkconfig`, build directories, and internal working notes are ignored by
+Git.
+
+## Flashing notes
+
+- Keep WiFi TX power capped at 10 dBm on weak USB supplies; full-power RF
+  association bursts can trigger brownout resets on some boards.
+- The prebuilt images target 16 MB QIO flash and 8 MB octal PSRAM modules.
+- If flashing fails, hold **BOOT**, tap **RESET**, release **BOOT**, then retry.
+
+## Credits and license
+
+The GBA emulation core is derived from VisualBoyAdvance-M and is licensed
+under the GNU General Public License v2.0 (GPL-2.0). The rest of the project
+is distributed under the same GPL-2.0 terms. No commercial ROMs are included;
+only use ROM dumps you legally own.

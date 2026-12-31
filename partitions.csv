@@ -1,0 +1,9 @@
+# Name,   Type, SubType, Offset,   Size, Flags
+# 16MB flash. 2 MB app (WiFi + HTTP + emulator), rest is the sparse-packed
+# flash ROM store. Sparse packing aliases all-0xFF pages to slot 0 and all-0x00
+# pages to one shared zero slot, so 223 slots cover FireRed/Emerald and most
+# other 16-32 MB commercial carts.
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x200000,
+rom,      0x40, 0,       0x210000, 0xDF0000,

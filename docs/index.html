@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32-S3 Retro Handheld — Firmware Installer</title>
+  <meta name="description" content="Flash the ESP32-S3 Retro Handheld GBA emulator firmware directly from your browser.">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0e1116;
+      --panel: #171c24;
+      --border: #2a3340;
+      --text: #e8edf4;
+      --muted: #9aa7b8;
+      --accent: #6ea8fe;
+      --accent-hover: #8bb9ff;
+      --ok: #61d095;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    main {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 48px 20px 72px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: clamp(1.7rem, 4vw, 2.4rem);
+      letter-spacing: -0.02em;
+    }
+    .lead { color: var(--muted); margin: 0 0 32px; font-size: 1.05rem; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+      margin: 28px 0 34px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card h2 { margin: 0; font-size: 1.15rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+    .tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .card esp-web-install-button { margin-top: auto; padding-top: 12px; }
+    .note {
+      background: #121a24;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin: 22px 0;
+      font-size: 0.93rem;
+      color: var(--muted);
+    }
+    .note strong { color: var(--text); }
+    h3 { margin-top: 34px; font-size: 1.1rem; }
+    ol, ul { padding-left: 22px; color: var(--muted); }
+    li { margin: 6px 0; }
+    code {
+      background: #1c2430;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 5px;
+      font-size: 0.88em;
+      color: #d6e2f0;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .ready { color: var(--ok); }
+  </style>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+</head>
+<body>
+  <main>
+    <h1>ESP32-S3 Retro Handheld</h1>
+    <p class="lead">
+      Game Boy Advance handheld firmware for ESP32-S3 (16&nbsp;MB flash + 8&nbsp;MB octal PSRAM).
+      Install over USB from Chrome or Edge, then upload ROMs over WiFi.
+    </p>
+
+    <div class="cards">
+      <section class="card">
+        <span class="tag">Profile 1</span>
+        <h2>1.8&Prime; ST7735 · 160×128</h2>
+        <p>
+          Original compact build. No touch panel, 60&nbsp;fps on the 160×128 SPI TFT,
+          all ten physical buttons.
+        </p>
+        <esp-web-install-button manifest="firmware/st7735/manifest.json">
+          <button slot="activate">Install ST7735 firmware</button>
+          <span slot="unsupported">
+            Your browser does not support Web Serial. Use Chrome/Edge on desktop,
+            or flash with <code>scripts/flash.sh</code>.
+          </span>
+          <span slot="not-allowed">
+            Web Serial requires HTTPS (or localhost). Open this page via HTTPS.
+          </span>
+        </esp-web-install-button>
+      </section>
+
+      <section class="card">
+        <span class="tag">Profile 2</span>
+        <h2>4.0&Prime; ST7796S · 480×320 + Touch</h2>
+        <p>
+          4.0-inch 480×320 SPI TFT with 2× integer scaling of the 240×160 GBA image
+          and XPT2046 resistive touch for menus.
+        </p>
+        <esp-web-install-button manifest="firmware/st7796s/manifest.json">
+          <button slot="activate">Install ST7796S firmware</button>
+          <span slot="unsupported">
+            Your browser does not support Web Serial. Use Chrome/Edge on desktop,
+            or flash with <code>scripts/flash.sh</code>.
+          </span>
+          <span slot="not-allowed">
+            Web Serial requires HTTPS (or localhost). Open this page via HTTPS.
+          </span>
+        </esp-web-install-button>
+      </section>
+    </div>
+
+    <div class="note">
+      <strong>Before flashing:</strong> use a USB <em>data</em> cable and a stable 5&nbsp;V supply.
+      Erasing flash removes any ROM stored in the internal flash partition, so keep the
+      original ROM file to upload again. The 4.0&Prime; profile targets the ST7796S controller;
+      if your module uses a different controller, build from source with the matching profile
+      or adjust <code>menuconfig → Retro Handheld board configuration</code>.
+    </div>
+
+    <h3>Using the handheld</h3>
+    <ol>
+      <li>Put <code>.gba</code> ROMs on a microSD card under <code>/roms/</code>, or use the WiFi uploader.</li>
+      <li>With no SD card and no flashed ROM, the device starts its WiFi uploader automatically.</li>
+      <li>Press <code>L</code> in the ROM menu to open the WiFi uploader at any time.</li>
+      <li>Join the <code>ESP32-GBA</code> access point (password <code>retrohandheld</code>) and open <code>http://192.168.4.1/</code> — or connect the device to your 2.4&nbsp;GHz home WiFi when building from source.</li>
+      <li>Uploaded ROMs go to the SD card when present, otherwise directly into internal flash.</li>
+    </ol>
+
+    <h3>Controls</h3>
+    <ul>
+      <li><strong>Menu:</strong> Up/Down select · A/Start open · B/Select rescan SD</li>
+      <li><strong>In game:</strong> L+R opens the in-game menu · L+R+Start saves and exits to menu</li>
+      <li><strong>In-game menu:</strong> save/load states, cheats, fast-forward, resume</li>
+    </ul>
+
+    <h3>Manual flashing</h3>
+    <p>
+      Prebuilt per-profile binaries and checksums are in
+      <code>firmware/&lt;profile&gt;/</code>. From a clone of the repository:
+    </p>
+    <p><code>./scripts/flash.sh st7796s /dev/ttyACM0</code></p>
+    <p>
+      Source, wiring diagrams and build instructions:
+      <a href="https://github.com/dhruvkotian/retrohandheld">github.com/dhruvkotian/retrohandheld</a>.
+    </p>
+
+    <footer>
+      GBA emulation core derived from VisualBoyAdvance-M (GPL-2.0). ROMs are not included.
+      Flash responsibly and only use ROMs you legally own.
+    </footer>
+  </main>
+</body>
+</html>

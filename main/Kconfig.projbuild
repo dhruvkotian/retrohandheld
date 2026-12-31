@@ -1,0 +1,189 @@
+menu "Retro Handheld Board Configuration"
+
+    choice BOARD_DISPLAY
+        prompt "LCD controller / panel profile"
+        default BOARD_DISPLAY_ST7735
+        help
+            Select the attached SPI TFT panel. Pin assignments can be changed
+            below. The ST7796S profile drives a 480x320 panel with a 2x UI
+            scale; the ST7735 profile drives the original 160x128 panel.
+        config BOARD_DISPLAY_ST7735
+            bool "ST7735 160x128 SPI TFT (original test display)"
+        config BOARD_DISPLAY_ST7796S
+            bool "ST7796S 480x320 SPI TFT (4.0 inch module)"
+    endchoice
+
+    config BOARD_LCD_SPI_HZ
+        int "Display SPI clock (Hz)"
+        range 1000000 80000000
+        default 40000000
+        help
+            Display SPI clock in Hz. 40 MHz is the stable default. 480x320
+            panels may accept 60-80 MHz if wiring is short and clean, but the
+            full-frame bandwidth still limits fps.
+
+    config BOARD_LCD_ROTATION
+        int "Display rotation (0-3)"
+        range 0 3
+        default 1
+        help
+            Rotation 1 is landscape. For the 480x320 panel rotation 1 gives
+            480x320; rotation 0/2 gives portrait 320x480.
+
+    config BOARD_LCD_BGR
+        bool "BGR color order"
+        default y
+
+    config BOARD_LCD_INVERT
+        bool "Invert panel colors (IPS panels often need this)"
+        default y if BOARD_DISPLAY_ST7796S
+        default n if BOARD_DISPLAY_ST7735
+
+    config BOARD_LCD_BL
+        int "LCD backlight GPIO (-1 = tied to 3.3V / no GPIO)"
+        range -1 48
+        default -1 if BOARD_DISPLAY_ST7735
+        default 38 if BOARD_DISPLAY_ST7796S
+        help
+            Optional backlight enable/control pin (BL_EN on the 4.0 inch
+            module). Set to -1 if backlight is permanently powered.
+
+    config BOARD_LCD_BL_ACTIVE_HIGH
+        bool "Backlight is active-high"
+        default y
+
+    menu "SPI / Display / SD Pins"
+        config BOARD_PIN_SPI_SCK
+            int "SPI SCK GPIO"
+            range 0 48
+            default 12
+        config BOARD_PIN_SPI_MOSI
+            int "SPI MOSI GPIO"
+            range 0 48
+            default 11
+        config BOARD_PIN_SPI_MISO
+            int "SPI MISO GPIO"
+            range 0 48
+            default 13
+        config BOARD_PIN_SD_CS
+            int "microSD CS GPIO"
+            range 0 48
+            default 14
+        config BOARD_PIN_LCD_CS
+            int "LCD CS GPIO"
+            range 0 48
+            default 10
+        config BOARD_PIN_LCD_DC
+            int "LCD DC/RS GPIO"
+            range 0 48
+            default 9
+        config BOARD_PIN_LCD_RST
+            int "LCD RESET GPIO"
+            range 0 48
+            default 8
+    endmenu
+
+    menu "Button Pins"
+        config BOARD_PIN_BTN_UP
+            int "Button UP GPIO"
+            range 0 48
+            default 4
+        config BOARD_PIN_BTN_DOWN
+            int "Button DOWN GPIO"
+            range 0 48
+            default 5
+        config BOARD_PIN_BTN_LEFT
+            int "Button LEFT GPIO"
+            range 0 48
+            default 6
+        config BOARD_PIN_BTN_RIGHT
+            int "Button RIGHT GPIO"
+            range 0 48
+            default 7
+        config BOARD_PIN_BTN_A
+            int "Button A GPIO"
+            range 0 48
+            default 15
+        config BOARD_PIN_BTN_B
+            int "Button B GPIO"
+            range 0 48
+            default 16
+        config BOARD_PIN_BTN_SELECT
+            int "Button SELECT GPIO"
+            range 0 48
+            default 17
+        config BOARD_PIN_BTN_START
+            int "Button START GPIO"
+            range 0 48
+            default 18
+        config BOARD_PIN_BTN_L
+            int "Button L GPIO"
+            range 0 48
+            default 21
+        config BOARD_PIN_BTN_R
+            int "Button R GPIO"
+            range 0 48
+            default 47
+    endmenu
+
+    menu "Touch Screen (XPT2046 resistive)"
+        config BOARD_TOUCH_XPT2046
+            bool "Enable XPT2046 touch driver (bit-banged SPI)"
+            default y if BOARD_DISPLAY_ST7796S
+            default n if BOARD_DISPLAY_ST7735
+        config BOARD_PIN_TOUCH_CLK
+            int "Touch T_CLK GPIO"
+            range 0 48
+            default 39
+        config BOARD_PIN_TOUCH_CS
+            int "Touch T_CS GPIO"
+            range 0 48
+            default 40
+        config BOARD_PIN_TOUCH_DIN
+            int "Touch T_DIN (MOSI) GPIO"
+            range 0 48
+            default 41
+        config BOARD_PIN_TOUCH_DOUT
+            int "Touch T_DOUT (MISO/IRQ data) GPIO"
+            range 0 48
+            default 42
+        config BOARD_PIN_TOUCH_IRQ
+            int "Touch PENIRQ GPIO (-1 = polling only)"
+            range -1 48
+            default -1
+        config BOARD_TOUCH_SWAP_XY
+            bool "Swap X/Y touch axes"
+            default n
+        config BOARD_TOUCH_INVERT_X
+            bool "Invert touch X axis"
+            default n
+        config BOARD_TOUCH_INVERT_Y
+            bool "Invert touch Y axis"
+            default n
+    endmenu
+
+    menu "WiFi ROM Uploader"
+        config BOARD_WIFI_STA_SSID
+            string "WiFi network to join (SSID, empty = SoftAP only)"
+            default ""
+            help
+                If set, the handheld joins this 2.4 GHz WiFi network first and
+                serves the upload page on the DHCP address it receives. If the
+                connection fails it falls back to the SoftAP below. ESP32-S3
+                only supports 2.4 GHz networks.
+        config BOARD_WIFI_STA_PASS
+            string "WiFi network password"
+            default ""
+        config BOARD_WIFI_STA_TIMEOUT_MS
+            int "Station connect timeout before SoftAP fallback (ms)"
+            range 3000 60000
+            default 15000
+        config BOARD_WIFI_AP_SSID
+            string "SoftAP fallback SSID"
+            default "ESP32-GBA"
+        config BOARD_WIFI_AP_PASS
+            string "SoftAP fallback password (8+ chars, empty = open)"
+            default "retrohandheld"
+    endmenu
+
+endmenu
