@@ -183,9 +183,30 @@ Git.
 - The prebuilt images target 16 MB QIO flash and 8 MB octal PSRAM modules.
 - If flashing fails, hold **BOOT**, tap **RESET**, release **BOOT**, then retry.
 
+## Roadmap
+
+- Additional display controllers behind the same display API: ST7789,
+  ILI9341, ILI9488, GC9A01.
+- Faster 480×320 presentation with partial-region updates and optional
+  higher SPI clocks.
+- On-device touch calibration UI.
+- Multi-ROM flash browser and OTA firmware updates.
+
+Today, display controller selection, SPI clock, rotation, color order, and
+all display/SD/button/touch GPIOs are configurable in
+`main/Kconfig.projbuild`; the driver implementation lives in
+`main/st7735.c`.
+
 ## Credits and license
 
-The GBA emulation core is derived from VisualBoyAdvance-M and is licensed
-under the GNU General Public License v2.0 (GPL-2.0). The rest of the project
-is distributed under the same GPL-2.0 terms. No commercial ROMs are included;
-only use ROM dumps you legally own.
+This project is licensed under the **GNU General Public License v3.0
+(GPL-3.0)**; see [`LICENSE`](LICENSE).
+
+The GBA emulation core is derived from VisualBoyAdvance-M and is distributed
+under GPL-2.0-or-later / GPL-2.1-or-later terms, which are compatible with
+distribution of the combined work under GPL-3.0. No commercial ROMs are
+included; only use ROM dumps you legally own.
+
+The web flasher's ghost-creature pixel sprites are original fan art inspired
+by ghost-type Pokémon. Pokémon © Nintendo / Creatures Inc. / GAME FREAK inc.
+This project is not affiliated with them.

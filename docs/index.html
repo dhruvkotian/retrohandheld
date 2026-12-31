@@ -3,187 +3,1852 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ESP32-S3 Retro Handheld — Firmware Installer</title>
-  <meta name="description" content="Flash the ESP32-S3 Retro Handheld GBA emulator firmware directly from your browser.">
+  <title>ESP32-S3 Retro Handheld — Firmware Crypt</title>
+  <meta name="description" content="Flash the ESP32-S3 Retro Handheld GBA emulator firmware directly from your browser. ST7735 160x128 and ST7796S 480x320 touch profiles.">
+  <meta name="theme-color" content="#050103">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
   <style>
     :root {
+      --base: #050103;
+      --panel: rgba(20, 4, 8, .8);
+      --panel-solid: #140408;
+      --panel-soft: rgba(14, 2, 5, .72);
+      --edge: #5a1019;
+      --edge-soft: rgba(255, 60, 70, .2);
+      --ink: #f4e9dc;
+      --ink-dim: #b9a298;
+      --sun: #d91f36;
+      --coral: #ff5a45;
+      --foam: #eadbc6;
+      --biolum: #ff5a5a;
+      --jelly: #8c1c2b;
+      --shadow: rgba(0, 0, 0, .82);
+      --font-pixel: "Press Start 2P", ui-monospace, monospace;
+      --font-term: "VT323", ui-monospace, Menlo, monospace;
+      --max: 1080px;
       color-scheme: dark;
-      --bg: #0e1116;
-      --panel: #171c24;
-      --border: #2a3340;
-      --text: #e8edf4;
-      --muted: #9aa7b8;
-      --accent: #6ea8fe;
-      --accent-hover: #8bb9ff;
-      --ok: #61d095;
     }
+
     * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 92px;
+      -webkit-text-size-adjust: 100%;
+    }
+
     body {
       margin: 0;
-      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.55;
+      min-height: 100vh;
+      background: var(--base);
+      color: var(--ink);
+      font-family: var(--font-term);
+      font-size: 21px;
+      line-height: 1.42;
+      overflow-x: hidden;
+      overflow-x: clip;
     }
-    main {
-      max-width: 860px;
-      margin: 0 auto;
-      padding: 48px 20px 72px;
+
+    a { color: inherit; }
+    ::selection { background: #b3121e; color: #f4e9dc; }
+
+    :focus-visible {
+      outline: 3px solid #ffd76a;
+      outline-offset: 3px;
     }
-    h1 {
-      margin: 0 0 8px;
-      font-size: clamp(1.7rem, 4vw, 2.4rem);
-      letter-spacing: -0.02em;
+
+    img { max-width: 100%; }
+    .wrap { width: min(var(--max), 100% - 36px); margin-inline: auto; position: relative; }
+
+    /* ---------- fixed crypt background ---------- */
+    .crypt {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 82% 58% at 78% 4%, rgba(126, 8, 20, .42), transparent 62%),
+        radial-gradient(ellipse 62% 46% at 12% 70%, rgba(80, 4, 12, .3), transparent 68%),
+        linear-gradient(180deg, #0a0205 0%, #030103 54%, #0b0204 100%);
+      contain: paint;
     }
-    .lead { color: var(--muted); margin: 0 0 32px; font-size: 1.05rem; }
-    .cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+
+    .crypt-vault {
+      position: absolute;
+      inset: 0;
+      opacity: .55;
+      background:
+        repeating-linear-gradient(90deg,
+          transparent 0 148px,
+          rgba(158, 16, 30, .1) 148px 154px,
+          transparent 154px 302px),
+        radial-gradient(ellipse 68% 42% at 50% 0%, rgba(196, 20, 38, .16), transparent 72%);
+    }
+
+    .crypt-glow {
+      position: absolute;
+      inset: 0;
+      opacity: .7;
+      background:
+        radial-gradient(circle 320px at 78% 11%, rgba(214, 20, 40, .24), transparent 70%),
+        radial-gradient(circle 240px at 16% 82%, rgba(140, 10, 22, .18), transparent 72%);
+    }
+
+    .crypt-fog {
+      position: absolute;
+      left: -12%;
+      right: -12%;
+      bottom: -14%;
+      height: 58%;
+      background:
+        radial-gradient(ellipse 40% 52% at 22% 70%, rgba(124, 12, 24, .2), transparent 70%),
+        radial-gradient(ellipse 46% 60% at 76% 82%, rgba(92, 8, 18, .22), transparent 72%);
+    }
+
+    .crypt-web {
+      position: absolute;
+      top: -2px;
+      left: -2px;
+      z-index: 1;
+      width: clamp(190px, 24vw, 320px);
+      height: auto;
+      color: #d6cdbe;
+      opacity: .14;
+    }
+
+    .grain,
+    .vignette,
+    .progress {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .vignette {
+      z-index: 80;
+      background: radial-gradient(ellipse 88% 66% at 50% 42%, transparent 44%, rgba(2, 0, 2, .82) 100%);
+    }
+
+    .grain {
+      z-index: 81;
+      opacity: .16;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(255, 70, 70, .05) 0 1px,
+        transparent 1px 4px
+      );
+    }
+
+    .progress {
+      inset: 0 0 auto 0;
+      height: 3px;
+      z-index: 100;
+      background: linear-gradient(90deg, #5c0a13, #d91f36, #ff5a45);
+      transform: scaleX(0);
+      transform-origin: 0 50%;
+    }
+
+    .blood-drip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 42px;
+      z-index: 1;
+      pointer-events: none;
+      background:
+        radial-gradient(5px 20px at 7% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(3px 27px at 15% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(6px 17px at 24% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(4px 32px at 34% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(3px 14px at 43% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(5px 24px at 54% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(3px 19px at 63% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(6px 30px at 73% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(4px 16px at 82% 0, #8f0d1b 62%, transparent 64%),
+        radial-gradient(3px 26px at 91% 0, #8f0d1b 62%, transparent 64%);
+    }
+
+    /* ---------- nav ---------- */
+    .nav {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 60;
+      background: rgba(7, 1, 3, .92);
+      border-bottom: 1px solid rgba(200, 30, 45, .3);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+
+    .nav .wrap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       gap: 18px;
-      margin: 28px 0 34px;
+      height: 66px;
     }
-    .card {
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-pixel);
+      font-size: .68rem;
+      letter-spacing: .02em;
+      text-decoration: none;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .brand img {
+      width: 24px;
+      height: 24px;
+      image-rendering: pixelated;
+      filter: drop-shadow(0 0 6px rgba(217, 31, 54, .5));
+    }
+
+    .brand .slash { color: #b9a298; }
+    .brand .mode { color: #ff5a5a; }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-pixel);
+      font-size: .58rem;
+    }
+
+    .nav-links a {
+      text-decoration: none;
+      padding: 10px 10px;
+      color: #cbb8ae;
+      border: 1px solid transparent;
+      transition: color .15s ease, border-color .15s ease, background .15s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+      border-color: rgba(220, 60, 70, .28);
+      background: rgba(20, 3, 6, .7);
+    }
+
+    .nav-links a.nav-cta {
+      color: var(--ink);
+      border-color: rgba(220, 60, 70, .3);
+      background: rgba(18, 3, 7, .62);
+    }
+
+    .nav-links a.nav-cta:hover {
+      background: #b3121e;
+      color: var(--ink);
+    }
+
+    /* ---------- buttons ---------- */
+    .btn,
+    .pixel-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 14px 18px;
+      font-family: var(--font-pixel);
+      font-size: .64rem;
+      line-height: 1.4;
+      text-decoration: none;
+      text-transform: uppercase;
+      color: var(--ink);
+      border: 2px solid #ff5a45;
+      border-radius: 2px;
+      cursor: pointer;
+      transition: transform .12s ease, box-shadow .12s ease, background .12s ease;
+    }
+
+    .btn-primary {
+      background: #b3121e;
+      box-shadow: 4px 4px 0 #000;
+    }
+
+    .btn-primary:hover {
+      background: #d91f36;
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 #000;
+    }
+
+    .btn-ghost {
+      background: rgba(20, 3, 6, .55);
+      border-color: rgba(220, 90, 100, .34);
+      box-shadow: 4px 4px 0 #000;
+    }
+
+    .btn-ghost:hover {
+      border-color: #ff5a45;
+      background: rgba(36, 6, 11, .8);
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 #000;
+    }
+
+    /* ---------- shared section styles ---------- */
+    .section {
+      position: relative;
+      z-index: 2;
+      padding: 86px 0;
+    }
+
+    .section-head {
+      margin-bottom: 34px;
+      max-width: 780px;
+    }
+
+    .section-top {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .section-num {
+      display: inline-grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      font-family: var(--font-pixel);
+      font-size: .66rem;
+      color: var(--ink);
+      border: 1px solid rgba(220, 90, 100, .36);
+      background: rgba(14, 2, 5, .72);
+      box-shadow: 3px 3px 0 #000;
+    }
+
+    .section-label {
+      font-family: var(--font-pixel);
+      font-size: .56rem;
+      letter-spacing: .1em;
+      color: #ff6a6a;
+      text-transform: uppercase;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-family: var(--font-pixel);
+      font-size: clamp(1.25rem, 2.8vw, 2rem);
+      line-height: 1.35;
+      color: var(--ink);
+      text-shadow: 3px 3px 0 rgba(0, 0, 0, .8);
+      font-weight: 400;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--ink-dim);
+      font-size: 1.15rem;
+      max-width: 72ch;
+    }
+
+    .panel {
       background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px;
+      border: 1px solid var(--edge);
+      border-radius: 2px;
+      box-shadow: 6px 6px 0 rgba(0, 0, 0, .55);
+    }
+
+    .eyebrow,
+    .pixel-label {
+      font-family: var(--font-pixel);
+      font-size: .62rem;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: #ff6a6a;
+      text-shadow: 2px 2px 0 rgba(0, 0, 0, .7);
+    }
+
+    /* ---------- hero ---------- */
+    .hero {
+      position: relative;
+      z-index: 2;
+      min-height: min(92vh, 880px);
+      display: flex;
+      align-items: center;
+      padding: 132px 0 86px;
+      overflow: hidden;
+    }
+
+    .hero .wrap { z-index: 2; }
+
+    .hero-copy {
+      max-width: 680px;
+      position: relative;
+      z-index: 3;
+    }
+
+    .hero h1 {
+      margin: 16px 0 22px;
+      font-family: var(--font-pixel);
+      font-size: clamp(2rem, 5.6vw, 4.35rem);
+      line-height: 1.16;
+      font-weight: 400;
+      letter-spacing: -.01em;
+      color: var(--ink);
+      text-shadow: 5px 5px 0 rgba(0, 0, 0, .8), 0 0 26px rgba(170, 10, 26, .22);
+    }
+
+    .cursor {
+      display: inline-block;
+      width: .55em;
+      height: .9em;
+      margin-left: .12em;
+      vertical-align: -.06em;
+      background: #d91f36;
+      animation: blink 1.05s steps(2, start) infinite;
+    }
+
+    @keyframes blink { 0%, 45% { opacity: 1; } 46%, 100% { opacity: 0; } }
+
+    .tagline {
+      margin: 0 0 22px;
+      max-width: 58ch;
+      font-size: 1.36rem;
+      line-height: 1.3;
+      color: #e4d5c6;
+      text-shadow: 2px 2px 0 rgba(0, 0, 0, .7);
+    }
+
+    .tagline strong { color: #ff8a80; font-weight: 400; }
+
+    .status {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 0;
+      margin: 0 0 24px;
+      list-style: none;
+      font-family: var(--font-pixel);
+      font-size: .5rem;
+      letter-spacing: .04em;
+    }
+
+    .status li {
+      padding: 8px 9px;
+      color: #d6c7b9;
+      border: 1px solid rgba(220, 60, 70, .28);
+      background: rgba(18, 3, 7, .62);
+    }
+
+    .status li.live {
+      color: var(--ink);
+      border-color: rgba(200, 30, 45, .55);
+    }
+
+    .status li.live::before {
+      content: "● ";
+      color: #ff4a4a;
+    }
+
+    .cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    .hero-note {
+      margin: 0;
+      max-width: 58ch;
+      color: var(--ink-dim);
+      font-size: 1.08rem;
+      text-shadow: 2px 2px 0 rgba(0, 0, 0, .7);
+    }
+
+    .hero-note a { color: #ff8a80; text-decoration: underline; text-decoration-color: rgba(255, 90, 69, .45); text-underline-offset: 3px; }
+
+    /* ---------- gothic hero art + pixel pokemon ---------- */
+    .gothic-art {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    .blood-moon {
+      position: absolute;
+      top: 3%;
+      right: 4%;
+      width: clamp(150px, 22vw, 258px);
+      filter: drop-shadow(0 0 30px rgba(204, 20, 38, .48));
+    }
+
+    .creature {
+      position: absolute;
+      height: auto;
+      image-rendering: pixelated;
+      user-select: none;
+      filter: drop-shadow(0 0 10px rgba(255, 52, 52, .26));
+      animation: creature-hover 7s ease-in-out infinite;
+    }
+
+    .creature-imp {
+      top: 42%;
+      right: 25%;
+      width: clamp(76px, 9.5vw, 122px);
+    }
+
+    .creature-phantom {
+      top: 58%;
+      right: 3.5%;
+      width: clamp(88px, 11.5vw, 148px);
+      animation-duration: 9s;
+      animation-direction: reverse;
+    }
+
+    .creature-orb {
+      top: 11%;
+      right: 38%;
+      width: clamp(60px, 7.5vw, 96px);
+      animation-duration: 11s;
+      animation-delay: -3s;
+    }
+
+    .hero-spark {
+      position: absolute;
+      width: 4px;
+      height: 4px;
+      background: #ff5a45;
+      box-shadow: 0 0 10px rgba(255, 70, 70, .8);
+      opacity: .65;
+      animation: spark-drift 5.5s steps(6, end) infinite;
+    }
+
+    .hero-spark.s1 { top: 24%; right: 31%; animation-delay: -1s; }
+    .hero-spark.s2 { top: 49%; right: 12%; animation-delay: -2.5s; }
+    .hero-spark.s3 { top: 68%; right: 34%; animation-delay: -4s; }
+    .hero-spark.s4 { top: 18%; right: 6%; animation-delay: -3.2s; }
+
+    @keyframes creature-hover {
+      0%, 100% { transform: translate(0, 0) rotate(-2deg); }
+      50%      { transform: translate(-9px, 12px) rotate(3deg); }
+    }
+
+    @keyframes spark-drift {
+      0%, 100% { transform: translate(0, 0); opacity: .25; }
+      50%      { transform: translate(-10px, -18px); opacity: .85; }
+    }
+
+    /* ---------- ticker ---------- */
+    .ticker {
+      position: relative;
+      z-index: 2;
+      overflow: hidden;
+      border-top: 1px solid rgba(200, 30, 45, .24);
+      border-bottom: 1px solid rgba(200, 30, 45, .24);
+      background: rgba(16, 3, 6, .8);
+      padding: 12px 0;
+    }
+
+    .ticker-track {
+      display: flex;
+      width: max-content;
+      animation: ticker-scroll 48s linear infinite;
+    }
+
+    .ticker span {
+      display: inline-flex;
+      align-items: center;
+      gap: 22px;
+      padding-right: 22px;
+      white-space: nowrap;
+      font-family: var(--font-pixel);
+      font-size: .56rem;
+      letter-spacing: .08em;
+      color: #e2d1c2;
+    }
+
+    .ticker span::after {
+      content: "◆";
+      color: #d91f36;
+    }
+
+    @keyframes ticker-scroll {
+      to { transform: translateX(-50%); }
+    }
+
+    /* ---------- install cards ---------- */
+    .install-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 22px;
+      margin-bottom: 24px;
+    }
+
+    .card {
+      position: relative;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      background: var(--panel);
+      border: 1px solid var(--edge);
+      border-radius: 2px;
+      box-shadow: 6px 6px 0 rgba(0, 0, 0, .55);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .tag {
+      display: inline-block;
+      font-family: var(--font-pixel);
+      font-size: .5rem;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: var(--ink);
+      background: #b3121e;
+      padding: 6px 8px;
+      box-shadow: 2px 2px 0 #000;
+    }
+
+    .tag.warn { background: #5c0a13; color: #ffd0d0; }
+
+    .card h3 {
+      margin: 0;
+      font-family: var(--font-pixel);
+      font-size: .86rem;
+      line-height: 1.55;
+      font-weight: 400;
+      color: var(--ink);
+    }
+
+    .card p {
+      margin: 0;
+      color: var(--ink-dim);
+      font-size: 1.08rem;
+    }
+
+    .card-art {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 14px;
+      border: 1px solid rgba(220, 80, 90, .18);
+      background: rgba(8, 1, 3, .55);
+    }
+
+    .card-art img {
+      width: 46px;
+      height: 46px;
+      image-rendering: pixelated;
+      flex: none;
+      filter: drop-shadow(0 0 8px rgba(255, 60, 70, .25));
+    }
+
+    .card-art code {
+      font-size: .92rem;
+      color: #e6d4c3;
+    }
+
+    .spec-list {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 6px 14px;
+      margin: 0;
+      padding: 14px 0 0;
+      border-top: 1px solid rgba(220, 80, 90, .16);
+      font-size: 1rem;
+    }
+
+    .spec-list dt {
+      font-family: var(--font-pixel);
+      font-size: .5rem;
+      letter-spacing: .04em;
+      color: #ff6a6a;
+      padding-top: 4px;
+    }
+
+    .spec-list dd { margin: 0; color: #d8c7b8; }
+
+    .install-action {
+      margin-top: auto;
+      padding-top: 8px;
       display: flex;
       flex-direction: column;
       gap: 10px;
     }
-    .card h2 { margin: 0; font-size: 1.15rem; }
-    .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
-    .tag {
+
+    esp-web-install-button {
       display: inline-block;
-      font-size: 0.75rem;
+      max-width: 100%;
+      font-family: var(--font-pixel);
+      font-size: .6rem;
+      letter-spacing: .03em;
+      --esp-tools-button-color: #b3121e;
+      --esp-tools-button-text-color: #f4e9dc;
+      --esp-tools-button-border-radius: 2px;
+    }
+
+    esp-web-install-button [slot="activate"] {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 13px 18px;
+      font-family: var(--font-pixel);
+      font-size: .6rem;
+      line-height: 1.4;
       text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--accent);
-      font-weight: 600;
+      color: #f4e9dc;
+      background: #b3121e;
+      border: 2px solid #ff5a45;
+      border-radius: 2px;
+      box-shadow: 4px 4px 0 #000;
+      cursor: pointer;
+      transition: transform .12s ease, box-shadow .12s ease, background .12s ease;
     }
-    .card esp-web-install-button { margin-top: auto; padding-top: 12px; }
+
+    esp-web-install-button [slot="activate"]:hover {
+      background: #d91f36;
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 #000;
+    }
+
+    esp-web-install-button [slot="activate"]:active {
+      transform: translate(2px, 2px);
+      box-shadow: 2px 2px 0 #000;
+    }
+
+    esp-web-install-button [slot="unsupported"],
+    esp-web-install-button [slot="not-allowed"] {
+      display: block;
+      margin-top: 10px;
+      font-family: var(--font-term);
+      font-size: 1rem;
+      line-height: 1.3;
+      color: #ffb0a8;
+      letter-spacing: 0;
+    }
+
     .note {
-      background: #121a24;
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--accent);
-      border-radius: 8px;
-      padding: 14px 16px;
-      margin: 22px 0;
-      font-size: 0.93rem;
-      color: var(--muted);
+      padding: 16px 18px;
+      border: 1px solid rgba(200, 30, 45, .42);
+      border-left: 4px solid #d91f36;
+      background: rgba(14, 2, 5, .72);
+      color: #d6c5b7;
+      font-size: 1.06rem;
     }
-    .note strong { color: var(--text); }
-    h3 { margin-top: 34px; font-size: 1.1rem; }
-    ol, ul { padding-left: 22px; color: var(--muted); }
-    li { margin: 6px 0; }
-    code {
-      background: #1c2430;
-      border: 1px solid var(--border);
-      border-radius: 5px;
+
+    .note strong { color: var(--ink); font-weight: 400; }
+    .note code, p code, li code, td code {
+      font-size: .92em;
+      color: #ffd0c8;
+      background: rgba(40, 7, 12, .72);
+      border: 1px solid rgba(220, 90, 100, .22);
       padding: 1px 5px;
-      font-size: 0.88em;
-      color: #d6e2f0;
     }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    footer {
-      margin-top: 48px;
-      padding-top: 18px;
-      border-top: 1px solid var(--border);
-      color: var(--muted);
-      font-size: 0.88rem;
+
+    /* ---------- features ---------- */
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
     }
-    .ready { color: var(--ok); }
+
+    .feature {
+      padding: 20px;
+      background: var(--panel);
+      border: 1px solid var(--edge);
+      box-shadow: 4px 4px 0 rgba(0, 0, 0, .5);
+    }
+
+    .feature-num {
+      display: block;
+      margin-bottom: 12px;
+      font-family: var(--font-pixel);
+      font-size: .54rem;
+      color: #d91f36;
+      letter-spacing: .08em;
+    }
+
+    .feature h3 {
+      margin: 0 0 8px;
+      font-family: var(--font-pixel);
+      font-size: .68rem;
+      line-height: 1.6;
+      font-weight: 400;
+      color: var(--ink);
+    }
+
+    .feature p {
+      margin: 0;
+      color: var(--ink-dim);
+      font-size: 1.04rem;
+    }
+
+    /* ---------- ritual / steps ---------- */
+    .ritual {
+      display: grid;
+      grid-template-columns: 1.1fr .9fr;
+      gap: 22px;
+      align-items: start;
+    }
+
+    .steps {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      counter-reset: step;
+      display: grid;
+      gap: 12px;
+    }
+
+    .steps li {
+      position: relative;
+      padding: 16px 18px 16px 58px;
+      background: var(--panel-soft);
+      border: 1px solid rgba(220, 80, 90, .2);
+      color: #d8c7b8;
+      font-size: 1.08rem;
+      counter-increment: step;
+    }
+
+    .steps li::before {
+      content: counter(step, decimal-leading-zero);
+      position: absolute;
+      left: 16px;
+      top: 16px;
+      font-family: var(--font-pixel);
+      font-size: .58rem;
+      color: #ff6a6a;
+    }
+
+    .steps strong { color: var(--ink); font-weight: 400; }
+
+    .control-panel {
+      padding: 22px;
+    }
+
+    .control-panel h3 {
+      margin: 0 0 14px;
+      font-family: var(--font-pixel);
+      font-size: .7rem;
+      line-height: 1.6;
+      font-weight: 400;
+    }
+
+    .control-list {
+      display: grid;
+      gap: 10px;
+      margin: 0;
+      font-size: 1.05rem;
+      color: #d8c7b8;
+    }
+
+    .control-list div {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid rgba(220, 80, 90, .16);
+    }
+
+    .control-list div:last-child { border-bottom: 0; padding-bottom: 0; }
+
+    kbd {
+      display: inline-block;
+      min-width: 26px;
+      text-align: center;
+      padding: 3px 7px;
+      font-family: var(--font-pixel);
+      font-size: .52rem;
+      color: #ffdcd7;
+      background: rgba(14, 2, 5, .9);
+      border: 1px solid rgba(220, 90, 100, .42);
+      box-shadow: 2px 2px 0 #000;
+    }
+
+    /* ---------- wiring ---------- */
+    .wiring-grid {
+      display: grid;
+      grid-template-columns: 1.05fr .95fr;
+      gap: 22px;
+      align-items: start;
+    }
+
+    .wiring-block {
+      padding: 22px;
+    }
+
+    .wiring-block h3 {
+      margin: 0 0 12px;
+      font-family: var(--font-pixel);
+      font-size: .7rem;
+      line-height: 1.6;
+      font-weight: 400;
+      color: var(--ink);
+    }
+
+    .pin-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 1.02rem;
+      color: #d8c7b8;
+    }
+
+    .pin-table caption {
+      text-align: left;
+      padding-bottom: 10px;
+      font-family: var(--font-pixel);
+      font-size: .52rem;
+      letter-spacing: .05em;
+      color: #ff6a6a;
+    }
+
+    .pin-table th,
+    .pin-table td {
+      text-align: left;
+      padding: 8px 8px;
+      border-bottom: 1px solid rgba(220, 80, 90, .16);
+      vertical-align: top;
+    }
+
+    .pin-table th {
+      font-family: var(--font-pixel);
+      font-size: .5rem;
+      font-weight: 400;
+      color: #b9a298;
+      letter-spacing: .04em;
+    }
+
+    .pin-table tr:last-child td { border-bottom: 0; }
+
+    .wiring-note {
+      margin: 14px 0 0;
+      color: var(--ink-dim);
+      font-size: 1.02rem;
+    }
+
+    .roadmap-list {
+      display: grid;
+      gap: 12px;
+      margin: 22px 0 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: rm;
+    }
+
+    .roadmap-list li {
+      position: relative;
+      padding: 16px 18px 16px 58px;
+      background: var(--panel-soft);
+      border: 1px solid rgba(220, 80, 90, .2);
+      color: #d8c7b8;
+      font-size: 1.06rem;
+      counter-increment: rm;
+    }
+
+    .roadmap-list li::before {
+      content: "0" counter(rm);
+      position: absolute;
+      left: 16px;
+      top: 16px;
+      font-family: var(--font-pixel);
+      font-size: .56rem;
+      color: #ff6a6a;
+    }
+
+    .roadmap-list strong { color: var(--ink); font-weight: 400; }
+
+    /* ---------- footer / graveyard ---------- */
+    .footer {
+      position: relative;
+      z-index: 2;
+      margin-top: 30px;
+      padding: 76px 0 220px;
+      border-top: 1px solid rgba(200, 30, 45, .55);
+      background: linear-gradient(180deg, rgba(16, 3, 6, .5), rgba(3, 1, 2, .92));
+      overflow: hidden;
+    }
+
+    .footer-content { position: relative; z-index: 3; }
+
+    .footer-grid {
+      display: grid;
+      grid-template-columns: 1.2fr .8fr;
+      gap: 28px;
+      align-items: start;
+    }
+
+    .footer h2 {
+      font-size: clamp(1.15rem, 2.4vw, 1.7rem);
+      margin-bottom: 14px;
+    }
+
+    .footer p {
+      margin: 0;
+      max-width: 52ch;
+      color: var(--ink-dim);
+      font-size: 1.1rem;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: flex-end;
+    }
+
+    .footer-links a {
+      padding: 10px 12px;
+      text-decoration: none;
+      font-family: var(--font-pixel);
+      font-size: .54rem;
+      color: var(--ink);
+      border: 1px solid rgba(220, 90, 100, .24);
+      background: rgba(14, 2, 5, .6);
+      transition: background .15s ease, border-color .15s ease;
+    }
+
+    .footer-links a:hover {
+      background: #b3121e;
+      border-color: #ff5a45;
+    }
+
+    .colophon {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px 24px;
+      margin-top: 34px;
+      padding-top: 16px;
+      border-top: 1px solid rgba(220, 80, 90, .16);
+      color: #9e857a;
+      font-size: 1rem;
+    }
+
+    .colophon a { color: #d6c7b9; text-decoration-color: rgba(255, 90, 69, .35); }
+
+    .fan-note {
+      margin-top: 10px;
+      color: #806b62;
+      font-size: .94rem;
+    }
+
+    .gothic-floor {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 2;
+      display: block;
+      height: 200px;
+      pointer-events: none;
+    }
+
+    .crypt-ground {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 56px;
+      background:
+        radial-gradient(16px 5px at 16% 18px, #040103 60%, transparent 62%),
+        radial-gradient(22px 6px at 48% 32px, #040103 60%, transparent 62%),
+        radial-gradient(14px 5px at 74% 16px, #040103 60%, transparent 62%),
+        linear-gradient(180deg, #1c0509 0%, #0c0205 48%, #040103 100%);
+      border-top: 4px solid #3f0a13;
+    }
+
+    .crypt-fence {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 38px;
+      height: 62px;
+      opacity: .8;
+      background: repeating-linear-gradient(90deg,
+        transparent 0 22px,
+        #1d070c 22px 26px,
+        transparent 26px 48px);
+    }
+
+    .crypt-fence::before,
+    .crypt-fence::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 4px;
+      background: #2a0a10;
+    }
+
+    .crypt-fence::before { top: 0; }
+    .crypt-fence::after { bottom: 0; }
+
+    .grave {
+      position: absolute;
+      bottom: 38px;
+      filter: drop-shadow(0 7px 0 rgba(0, 0, 0, .55));
+    }
+
+    .grave-a { left: 6%; width: 66px; }
+    .grave-b { left: 18%; bottom: 34px; width: 46px; opacity: .85; }
+    .grave-c { right: 8%; width: 60px; }
+
+    .grave-wraith {
+      position: absolute;
+      right: 10.4%;
+      bottom: 101px;
+      width: 62px;
+      height: auto;
+      image-rendering: pixelated;
+      filter: drop-shadow(0 0 12px rgba(255, 54, 54, .42)) brightness(1.15);
+      animation: creature-hover 8s ease-in-out infinite;
+    }
+
+    .grave-doll {
+      position: absolute;
+      left: 7.2%;
+      bottom: 108px;
+      width: 64px;
+      height: auto;
+      image-rendering: pixelated;
+      filter: drop-shadow(0 0 10px rgba(255, 70, 70, .3)) brightness(1.08);
+      animation: creature-hover 10s ease-in-out infinite reverse;
+    }
+
+    .crypt-bones {
+      position: absolute;
+      left: 35%;
+      bottom: 20px;
+      width: 120px;
+      opacity: .9;
+    }
+
+    .crypt-candle {
+      position: absolute;
+      left: 28%;
+      bottom: 38px;
+      width: 18px;
+    }
+
+    .crypt-candle .flame {
+      animation: candle-flicker 2.4s steps(2, end) infinite;
+      transform-box: fill-box;
+      transform-origin: 50% 100%;
+    }
+
+    @keyframes candle-flicker {
+      0%, 100% { transform: scaleY(1); opacity: 1; }
+      50%      { transform: scaleY(.72); opacity: .75; }
+    }
+
+    /* ---------- reveal / motion ---------- */
+    .reveal {
+      opacity: 0;
+      transform: translateY(18px);
+      transition: opacity .55s ease, transform .55s ease;
+    }
+
+    .reveal.in {
+      opacity: 1;
+      transform: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .01ms !important;
+      }
+      .reveal { opacity: 1; transform: none; }
+    }
+
+    /* ---------- responsive ---------- */
+    @media (max-width: 960px) {
+      .nav-links a:not(.nav-cta):not([href="#install"]) { display: none; }
+      .install-grid,
+      .ritual,
+      .wiring-grid,
+      .footer-grid { grid-template-columns: 1fr; }
+      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .footer-links { justify-content: flex-start; }
+    }
+
+    @media (max-width: 780px) {
+      body { font-size: 20px; }
+      .section { padding: 68px 0; }
+      .hero { min-height: auto; padding: 118px 0 64px; }
+      .blood-moon { top: 4px; right: -22%; width: 140px; opacity: .48; }
+      .creature-imp { top: 64px; right: 7%; width: 44px; opacity: .95; }
+      .creature-phantom { display: none; }
+      .creature-orb { top: 64px; right: 32%; width: 36px; opacity: .8; }
+      .hero-copy { max-width: 100%; }
+      .hero h1 { font-size: clamp(1.75rem, 10vw, 2.7rem); }
+      .tagline { font-size: 1.22rem; }
+      .hero-spark { display: none; }
+      .feature-grid { grid-template-columns: 1fr; }
+      .gothic-floor { height: 160px; }
+      .footer { padding-bottom: 182px; }
+      .grave-a { left: 2%; width: 52px; }
+      .grave-b { display: none; }
+      .grave-c { right: 2%; width: 48px; }
+      .grave-wraith { right: 4.5%; bottom: 86px; width: 42px; }
+      .grave-doll { left: 3.4%; bottom: 92px; width: 46px; }
+      .crypt-bones { left: 34%; bottom: 18px; width: 86px; }
+      .crypt-candle { left: 26%; bottom: 38px; width: 15px; }
+      .colophon { flex-direction: column; }
+    }
+
+    @media (max-width: 520px) {
+      .nav .wrap { height: 58px; }
+      .brand { font-size: .56rem; }
+      .nav-links { font-size: .5rem; gap: 2px; }
+      .nav-links a { padding: 8px 7px; }
+      .nav-links a.nav-cta { display: none; }
+      .card, .wiring-block, .control-panel { padding: 18px; }
+      .status li { font-size: .46rem; }
+      .btn, .pixel-btn { width: 100%; }
+      .cta { flex-direction: column; align-items: stretch; }
+      .control-list div { flex-direction: column; gap: 4px; }
+    }
+
+    @media print {
+      .crypt, .crypt-web, .vignette, .grain, .progress, .nav, .ticker,
+      .gothic-art, .gothic-floor, .blood-drip { display: none !important; }
+      body { background: #fff; color: #000; }
+      .card, .feature, .panel { box-shadow: none; border-color: #999; background: #fff; }
+    }
   </style>
   <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 </head>
 <body>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+
+  <div class="crypt" aria-hidden="true">
+    <div class="crypt-vault"></div>
+    <div class="crypt-glow"></div>
+    <div class="crypt-fog"></div>
+  </div>
+
+  <svg class="crypt-web" viewBox="0 0 200 200" shape-rendering="crispEdges" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square">
+      <path d="M3 3L106 9L197 12"/>
+      <path d="M3 3L92 32L197 67"/>
+      <path d="M3 3L114 83L197 145"/>
+      <path d="M3 3L99 119L161 197"/>
+      <path d="M3 3L47 107L85 197"/>
+      <path d="M3 3L17 105L32 197"/>
+      <path d="M3 3L6 97L12 197"/>
+      <path d="M42 5L40 10L42 16"/>
+      <path d="M42 16L40 22L42 31"/>
+      <path d="M42 31L40 38L34 42"/>
+      <path d="M35 42L26 41L20 42"/>
+      <path d="M19 41L13 40L9 41"/>
+      <path d="M73 6L70 15L73 26"/>
+      <path d="M74 26L71 38L74 55"/>
+      <path d="M61 74L44 70L33 74"/>
+      <path d="M32 73L22 69L13 73"/>
+      <path d="M14 73L10 70L6 73"/>
+      <path d="M105 37L101 54L105 78"/>
+      <path d="M84 103L60 97L45 103"/>
+      <path d="M45 103L30 99L18 103"/>
+      <path d="M18 103L12 99L7 103"/>
+      <path d="M135 9L128 26L135 47"/>
+      <path d="M134 46L127 67L134 98"/>
+      <path d="M136 100L129 123L111 136"/>
+      <path d="M110 134L78 127L58 134"/>
+      <path d="M59 135L38 128L23 135"/>
+      <path d="M23 134L15 127L9 134"/>
+      <path d="M165 11L157 32L165 57"/>
+      <path d="M135 165L96 158L72 165"/>
+      <path d="M72 166L47 161L28 166"/>
+      <path d="M28 166L18 161L10 166"/>
+    </g>
+  </svg>
+
+  <div class="vignette" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="#top">
+        <img src="assets/favicon.png" alt="" width="24" height="24">
+        RETRO<span class="slash">://</span><span class="mode">GBA</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#install">Install</a>
+        <a href="#features">Features</a>
+        <a href="#use">Use</a>
+        <a href="#wiring">Wiring</a>
+        <a href="https://github.com/dhruvkotian/retrohandheld" target="_blank" rel="noopener">GitHub ↗</a>
+        <a class="nav-cta" href="#install">Flash now</a>
+      </nav>
+    </div>
+  </header>
+
   <main>
-    <h1>ESP32-S3 Retro Handheld</h1>
-    <p class="lead">
-      Game Boy Advance handheld firmware for ESP32-S3 (16&nbsp;MB flash + 8&nbsp;MB octal PSRAM).
-      Install over USB from Chrome or Edge, then upload ROMs over WiFi.
-    </p>
+    <!-- ================= HERO ================= -->
+    <section class="hero" id="top">
+      <div class="gothic-art" aria-hidden="true">
+        <svg class="blood-moon" viewBox="0 0 160 160" shape-rendering="crispEdges">
+          <g fill="#7c0a14">
+            <rect x="50" y="0" width="60" height="10"/>
+            <rect x="30" y="10" width="100" height="10"/>
+            <rect x="20" y="20" width="120" height="10"/>
+            <rect x="10" y="30" width="140" height="10"/>
+            <rect x="10" y="40" width="140" height="10"/>
+            <rect x="0" y="50" width="160" height="10"/>
+            <rect x="0" y="60" width="160" height="10"/>
+            <rect x="0" y="70" width="160" height="10"/>
+            <rect x="0" y="80" width="160" height="10"/>
+            <rect x="0" y="90" width="160" height="10"/>
+            <rect x="10" y="100" width="140" height="10"/>
+            <rect x="10" y="110" width="140" height="10"/>
+            <rect x="20" y="120" width="120" height="10"/>
+            <rect x="30" y="130" width="100" height="10"/>
+            <rect x="50" y="140" width="60" height="10"/>
+          </g>
+          <g fill="#b3121e">
+            <rect x="40" y="10" width="80" height="10"/>
+            <rect x="30" y="20" width="100" height="10"/>
+            <rect x="20" y="30" width="120" height="10"/>
+            <rect x="20" y="40" width="120" height="10"/>
+            <rect x="10" y="50" width="140" height="10"/>
+            <rect x="10" y="60" width="140" height="10"/>
+            <rect x="10" y="70" width="140" height="10"/>
+            <rect x="10" y="80" width="140" height="10"/>
+            <rect x="10" y="90" width="140" height="10"/>
+            <rect x="20" y="100" width="120" height="10"/>
+            <rect x="20" y="110" width="120" height="10"/>
+            <rect x="30" y="120" width="100" height="10"/>
+            <rect x="40" y="130" width="80" height="10"/>
+          </g>
+          <g fill="#7e0812">
+            <rect x="44" y="40" width="18" height="12"/>
+            <rect x="92" y="34" width="14" height="10"/>
+            <rect x="102" y="88" width="22" height="14"/>
+            <rect x="60" y="104" width="14" height="10"/>
+            <rect x="76" y="66" width="10" height="8"/>
+            <rect x="34" y="80" width="12" height="8"/>
+          </g>
+          <g fill="#d62032">
+            <rect x="40" y="30" width="12" height="6"/>
+            <rect x="58" y="22" width="18" height="6"/>
+            <rect x="30" y="92" width="10" height="6"/>
+            <rect x="90" y="116" width="16" height="6"/>
+          </g>
+        </svg>
 
-    <div class="cards">
-      <section class="card">
-        <span class="tag">Profile 1</span>
-        <h2>1.8&Prime; ST7735 · 160×128</h2>
-        <p>
-          Original compact build. No touch panel, 60&nbsp;fps on the 160×128 SPI TFT,
-          all ten physical buttons.
-        </p>
-        <esp-web-install-button manifest="firmware/st7735/manifest.json">
-          <button slot="activate">Install ST7735 firmware</button>
-          <span slot="unsupported">
-            Your browser does not support Web Serial. Use Chrome/Edge on desktop,
-            or flash with <code>scripts/flash.sh</code>.
-          </span>
-          <span slot="not-allowed">
-            Web Serial requires HTTPS (or localhost). Open this page via HTTPS.
-          </span>
-        </esp-web-install-button>
-      </section>
+        <!-- Pixel fan-art creatures replacing the bats -->
+        <img class="creature creature-imp" src="assets/shadow-imp.png" alt="" width="20" height="20">
+        <img class="creature creature-phantom" src="assets/phantom-hand.png" alt="" width="22" height="20">
+        <img class="creature creature-orb" src="assets/gas-orb.png" alt="" width="20" height="20">
 
-      <section class="card">
-        <span class="tag">Profile 2</span>
-        <h2>4.0&Prime; ST7796S · 480×320 + Touch</h2>
-        <p>
-          4.0-inch 480×320 SPI TFT with 2× integer scaling of the 240×160 GBA image
-          and XPT2046 resistive touch for menus.
-        </p>
-        <esp-web-install-button manifest="firmware/st7796s/manifest.json">
-          <button slot="activate">Install ST7796S firmware</button>
-          <span slot="unsupported">
-            Your browser does not support Web Serial. Use Chrome/Edge on desktop,
-            or flash with <code>scripts/flash.sh</code>.
-          </span>
-          <span slot="not-allowed">
-            Web Serial requires HTTPS (or localhost). Open this page via HTTPS.
-          </span>
-        </esp-web-install-button>
-      </section>
+        <span class="hero-spark s1"></span>
+        <span class="hero-spark s2"></span>
+        <span class="hero-spark s3"></span>
+        <span class="hero-spark s4"></span>
+      </div>
+
+      <div class="wrap">
+        <div class="hero-copy">
+          <p class="eyebrow">[ ESP32-S3 &middot; GBA EMULATOR &middot; OPEN SOURCE ]</p>
+          <h1>RETRO<br>HANDHELD<span class="cursor" aria-hidden="true"></span></h1>
+          <p class="tagline">
+            A pocket-sized Game Boy Advance that lives in the <strong>crypt</strong>.
+            Optimized ESP-IDF firmware, WiFi ROM uploads, internal-flash fallback,
+            and 160&times;128 to 480&times;320 pixel displays.
+          </p>
+          <ul class="status" aria-label="Firmware highlights">
+            <li class="live">V1.0.0 / READY TO FLASH</li>
+            <li>GBA CORE</li>
+            <li>ESP-IDF 5.4.4</li>
+            <li>WIFI UPLOADER</li>
+            <li>NO-SD FALLBACK</li>
+          </ul>
+          <div class="cta">
+            <a class="btn btn-primary" href="#install">Install firmware</a>
+            <a class="btn btn-ghost" href="https://github.com/dhruvkotian/retrohandheld" target="_blank" rel="noopener">GitHub ↗</a>
+          </div>
+          <p class="hero-note">
+            Two board profiles included: <strong>ST7735 160&times;128</strong> and
+            <strong>ST7796S 480&times;320 + XPT2046 touch</strong>. ROMs are not included.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= TICKER ================= -->
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track">
+        <span>ESP32-S3</span><span>GBA EMULATOR</span><span>PIXEL CRYPT</span><span>WIFI ROM UPLOADER</span>
+        <span>NO-SD FLASH PLAY</span><span>ST7735 160&times;128</span><span>ST7796S 480&times;320</span>
+        <span>XPT2046 TOUCH</span><span>SAVE STATES</span><span>CHEATS</span><span>GPL-3.0</span>
+        <span>ESP32-S3</span><span>GBA EMULATOR</span><span>PIXEL CRYPT</span><span>WIFI ROM UPLOADER</span>
+        <span>NO-SD FLASH PLAY</span><span>ST7735 160&times;128</span><span>ST7796S 480&times;320</span>
+        <span>XPT2046 TOUCH</span><span>SAVE STATES</span><span>CHEATS</span><span>GPL-3.0</span>
+      </div>
     </div>
 
-    <div class="note">
-      <strong>Before flashing:</strong> use a USB <em>data</em> cable and a stable 5&nbsp;V supply.
-      Erasing flash removes any ROM stored in the internal flash partition, so keep the
-      original ROM file to upload again. The 4.0&Prime; profile targets the ST7796S controller;
-      if your module uses a different controller, build from source with the matching profile
-      or adjust <code>menuconfig → Retro Handheld board configuration</code>.
-    </div>
+    <!-- ================= INSTALL ================= -->
+    <section class="section" id="install">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="section-top">
+            <span class="section-num">01</span>
+            <span class="section-label">The reliquary</span>
+          </div>
+          <h2>Install firmware</h2>
+          <p>
+            Connect the board over USB with a data cable, use Chrome or Edge on desktop,
+            and choose the profile that matches your display. Flashing replaces the
+            bootloader, partition table, and app in one pass.
+          </p>
+        </div>
 
-    <h3>Using the handheld</h3>
-    <ol>
-      <li>Put <code>.gba</code> ROMs on a microSD card under <code>/roms/</code>, or use the WiFi uploader.</li>
-      <li>With no SD card and no flashed ROM, the device starts its WiFi uploader automatically.</li>
-      <li>Press <code>L</code> in the ROM menu to open the WiFi uploader at any time.</li>
-      <li>Join the <code>ESP32-GBA</code> access point (password <code>retrohandheld</code>) and open <code>http://192.168.4.1/</code> — or connect the device to your 2.4&nbsp;GHz home WiFi when building from source.</li>
-      <li>Uploaded ROMs go to the SD card when present, otherwise directly into internal flash.</li>
-    </ol>
+        <div class="install-grid">
+          <article class="card reveal">
+            <div class="card-top">
+              <span class="tag">Profile 1</span>
+            </div>
+            <h3>1.8&Prime; ST7735<br>160&times;128</h3>
+            <div class="card-art">
+              <img src="assets/shadow-imp.png" alt="" width="20" height="20">
+              <p><code>firmware/st7735/</code> &middot; fast 160&times;128 path</p>
+            </div>
+            <p>
+              The original compact build. No touch panel, direct scanline presentation,
+              and roughly 60&nbsp;fps on the 160&times;128 SPI TFT.
+            </p>
+            <dl class="spec-list">
+              <dt>DISPLAY</dt><dd>ST7735 160&times;128 SPI TFT</dd>
+              <dt>SPI</dt><dd>40 MHz shared with microSD</dd>
+              <dt>TOUCH</dt><dd>None &mdash; physical buttons only</dd>
+              <dt>INPUT</dt><dd>10 active-low buttons</dd>
+            </dl>
+            <div class="install-action">
+              <esp-web-install-button manifest="firmware/st7735/manifest.json">
+                <button type="button" slot="activate">Install ST7735 firmware</button>
+                <span slot="unsupported">
+                  Web Serial is unavailable in this browser. Use Chrome/Edge on desktop,
+                  or flash with <code>scripts/flash.sh</code>.
+                </span>
+                <span slot="not-allowed">
+                  Web Serial requires HTTPS or localhost. Open this page over HTTPS.
+                </span>
+              </esp-web-install-button>
+            </div>
+          </article>
 
-    <h3>Controls</h3>
-    <ul>
-      <li><strong>Menu:</strong> Up/Down select · A/Start open · B/Select rescan SD</li>
-      <li><strong>In game:</strong> L+R opens the in-game menu · L+R+Start saves and exits to menu</li>
-      <li><strong>In-game menu:</strong> save/load states, cheats, fast-forward, resume</li>
-    </ul>
+          <article class="card reveal">
+            <div class="card-top">
+              <span class="tag">Profile 2</span>
+              <span class="tag warn">Hardware validation pending</span>
+            </div>
+            <h3>4.0&Prime; ST7796S<br>480&times;320 + Touch</h3>
+            <div class="card-art">
+              <img src="assets/phantom-hand.png" alt="" width="22" height="20">
+              <p><code>firmware/st7796s/</code> &middot; 2&times; GBA scaling</p>
+            </div>
+            <p>
+              The big 4.0-inch build with 2&times; nearest-neighbour GBA scaling into a
+              PSRAM framebuffer and XPT2046 resistive touch for menus.
+            </p>
+            <dl class="spec-list">
+              <dt>DISPLAY</dt><dd>ST7796S 480&times;320 SPI TFT</dd>
+              <dt>SPI</dt><dd>40 MHz, BL_EN on GPIO38</dd>
+              <dt>TOUCH</dt><dd>XPT2046, GPIO39&ndash;42</dd>
+              <dt>NOTE</dt><dd>Adjust BGR/invert/rotation if colors or offset differ</dd>
+            </dl>
+            <div class="install-action">
+              <esp-web-install-button manifest="firmware/st7796s/manifest.json">
+                <button type="button" slot="activate">Install ST7796S firmware</button>
+                <span slot="unsupported">
+                  Web Serial is unavailable in this browser. Use Chrome/Edge on desktop,
+                  or flash with <code>scripts/flash.sh</code>.
+                </span>
+                <span slot="not-allowed">
+                  Web Serial requires HTTPS or localhost. Open this page over HTTPS.
+                </span>
+              </esp-web-install-button>
+            </div>
+          </article>
+        </div>
 
-    <h3>Manual flashing</h3>
-    <p>
-      Prebuilt per-profile binaries and checksums are in
-      <code>firmware/&lt;profile&gt;/</code>. From a clone of the repository:
-    </p>
-    <p><code>./scripts/flash.sh st7796s /dev/ttyACM0</code></p>
-    <p>
-      Source, wiring diagrams and build instructions:
-      <a href="https://github.com/dhruvkotian/retrohandheld">github.com/dhruvkotian/retrohandheld</a>.
-    </p>
+        <div class="note reveal">
+          <strong>Before the ritual:</strong> use a USB <em>data</em> cable and a stable 5&nbsp;V supply.
+          Erasing the flash removes any ROM stored in the internal flash partition, so keep the
+          original <code>.gba</code> file to upload again. Prebuilt images target 16&nbsp;MB QIO flash
+          and 8&nbsp;MB octal PSRAM modules. Manual flashing:
+          <code>./scripts/flash.sh st7796s /dev/ttyACM0</code>,
+          or add <code>--merged</code> to write the single merged image.
+        </div>
+      </div>
+    </section>
 
-    <footer>
-      GBA emulation core derived from VisualBoyAdvance-M (GPL-2.0). ROMs are not included.
-      Flash responsibly and only use ROMs you legally own.
-    </footer>
+    <!-- ================= FEATURES ================= -->
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="section-top">
+            <span class="section-num">02</span>
+            <span class="section-label">The ossuary</span>
+          </div>
+          <h2>What is sealed inside</h2>
+          <p>
+            Firmware features carried over from the working build, plus the uploader and
+            board configuration needed to hand the handheld to someone else.
+          </p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature reveal">
+            <span class="feature-num">01 / CORE</span>
+            <h3>Optimized GBA core</h3>
+            <p>ESP-IDF 5.4.4 integration at 240&nbsp;MHz with PIE/SIMD 555&rarr;565 conversion, fast scanline rendering, and audio pacing.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">02 / SAVES</span>
+            <h3>Save states &amp; cheats</h3>
+            <p>Battery saves, five save-state slots, and GameShark, CodeBreaker, and RAW cheats loaded from the SD card.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">03 / WIFI</span>
+            <h3>WiFi ROM uploader</h3>
+            <p>Built-in upload portal with progress and storage status. Prebuilt firmware starts a SoftAP; source builds can join a 2.4&nbsp;GHz home network first.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">04 / FLASH</span>
+            <h3>No-SD flash fallback</h3>
+            <p>Stream a ROM straight into the internal flash partition, reboot, and play without any microSD card attached.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">05 / MENU</span>
+            <h3>Pause menu &amp; fast-forward</h3>
+            <p><kbd>L</kbd> + <kbd>R</kbd> opens the in-game menu for save/load, cheats, fast-forward, resume, and save &amp; exit.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">06 / BOARD</span>
+            <h3>Configurable board layer</h3>
+            <p>Remap display, SD, button, and touch GPIOs; switch display controller, SPI clock, rotation, BGR, inversion, and WiFi in Kconfig.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= USE ================= -->
+    <section class="section" id="use">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="section-top">
+            <span class="section-num">03</span>
+            <span class="section-label">Summoning ritual</span>
+          </div>
+          <h2>Quick start &amp; controls</h2>
+          <p>
+            The handheld works from a microSD card, from internal flash, or from the
+            WiFi uploader. With no card and no flashed ROM it boots straight into the portal.
+          </p>
+        </div>
+
+        <div class="ritual">
+          <ol class="steps reveal">
+            <li>
+              <strong>Flash a profile</strong> from the installer above, or run
+              <code>./scripts/flash.sh st7735 /dev/ttyACM0</code>.
+            </li>
+            <li>
+              <strong>Add ROMs</strong> — copy <code>.gba</code> files to
+              <code>/roms/</code> on a FAT32 microSD card, or upload them through the
+              WiFi portal.
+            </li>
+            <li>
+              <strong>Open the portal</strong> — it starts automatically when there is no SD
+              and no flashed ROM, or press <kbd>L</kbd> in the ROM menu. Join
+              <code>ESP32-GBA</code> / <code>retrohandheld</code> and open
+              <code>http://192.168.4.1/</code>.
+            </li>
+            <li>
+              <strong>Choose where uploads go</strong> — SD card when mounted, otherwise one
+              ROM streams into internal flash. Uploading a new flash ROM replaces the old one.
+            </li>
+          </ol>
+
+          <aside class="panel control-panel reveal" aria-label="Controls">
+            <h3>Controls</h3>
+            <div class="control-list">
+              <div><span>Menu: select ROM</span><span><kbd>UP</kbd> <kbd>DOWN</kbd></span></div>
+              <div><span>Menu: open / confirm</span><span><kbd>A</kbd> <kbd>START</kbd></span></div>
+              <div><span>Menu: rescan SD</span><span><kbd>B</kbd> <kbd>SELECT</kbd></span></div>
+              <div><span>Menu: open WiFi portal</span><span><kbd>L</kbd></span></div>
+              <div><span>In game: pause menu</span><span><kbd>L</kbd> + <kbd>R</kbd></span></div>
+              <div><span>Save &amp; exit to menu</span><span><kbd>L</kbd> + <kbd>R</kbd> + <kbd>START</kbd></span></div>
+              <div><span>Touch menus (4.0&Prime; profile)</span><span><kbd>TAP</kbd></span></div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= WIRING ================= -->
+    <section class="section" id="wiring">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="section-top">
+            <span class="section-num">04</span>
+            <span class="section-label">Crypt wiring</span>
+          </div>
+          <h2>Hardware &amp; pinout</h2>
+          <p>
+            Both profiles share the SPI2 bus, microSD breakout, and ten-button layout.
+            Full tables and remapping notes live in
+            <a href="https://github.com/dhruvkotian/retrohandheld/blob/main/WIRING.md" target="_blank" rel="noopener">WIRING.md</a>.
+          </p>
+        </div>
+
+        <div class="wiring-grid">
+          <div class="panel wiring-block reveal">
+            <h3>4.0&Prime; ST7796S + XPT2046 defaults</h3>
+            <table class="pin-table">
+              <caption>SHARED SPI2 &amp; DISPLAY</caption>
+              <thead>
+                <tr><th>MODULE PIN</th><th>ESP32-S3</th><th>NOTES</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>VCC / GND</td><td>3.3 V / GND</td><td>Check module voltage; common ground</td></tr>
+                <tr><td>CS</td><td>GPIO10</td><td>LCD chip select</td></tr>
+                <tr><td>RESET</td><td>GPIO8</td><td>LCD hardware reset</td></tr>
+                <tr><td>RS / DC</td><td>GPIO9</td><td>Register / data select</td></tr>
+                <tr><td>SDA / MOSI</td><td>GPIO11</td><td>Shared with microSD</td></tr>
+                <tr><td>SCL / SCK</td><td>GPIO12</td><td>Shared with microSD</td></tr>
+                <tr><td>BL_EN</td><td>GPIO38</td><td>Backlight enable</td></tr>
+                <tr><td>SDO / MISO</td><td>GPIO13 (optional)</td><td>Leave unconnected or share with SD MISO</td></tr>
+              </tbody>
+            </table>
+            <table class="pin-table" style="margin-top:18px">
+              <caption>XPT2046 TOUCH (BIT-BANGED)</caption>
+              <tbody>
+                <tr><td>T_DCLK</td><td>GPIO39</td><td>T_CS: GPIO40</td></tr>
+                <tr><td>T_DIN</td><td>GPIO41</td><td>T_DOUT: GPIO42</td></tr>
+                <tr><td>PENIRQ</td><td>Optional</td><td>Default <code>-1</code> (polling)</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="panel wiring-block reveal">
+            <h3>Shared microSD &amp; buttons</h3>
+            <table class="pin-table">
+              <caption>MICROSD BREAKOUT</caption>
+              <tbody>
+                <tr><td>SCK / CLK</td><td>GPIO12</td><td>Shared SPI2</td></tr>
+                <tr><td>MOSI / DI</td><td>GPIO11</td><td>Shared SPI2</td></tr>
+                <tr><td>MISO / DO</td><td>GPIO13</td><td>10 k&Omega; pull-up to 3.3 V</td></tr>
+                <tr><td>CS</td><td>GPIO14</td><td>10 k&Omega; pull-up to 3.3 V</td></tr>
+              </tbody>
+            </table>
+            <table class="pin-table" style="margin-top:18px">
+              <caption>BUTTONS (ACTIVE-LOW TO GND)</caption>
+              <tbody>
+                <tr><td>UP / DOWN / LEFT / RIGHT</td><td>GPIO4 / 5 / 6 / 7</td></tr>
+                <tr><td>A / B / SELECT / START</td><td>GPIO15 / 16 / 17 / 18</td></tr>
+                <tr><td>L / R</td><td>GPIO21 / 47</td></tr>
+              </tbody>
+            </table>
+            <p class="wiring-note">
+              <strong>Performance note:</strong> 480&times;320 RGB565 is 300&nbsp;KB per frame.
+              On a single SPI link at 40&nbsp;MHz the ceiling is ~16&nbsp;fps (roughly 20&ndash;30&nbsp;fps at
+              80&nbsp;MHz before overhead). The 160&times;128 profile remains the 60&nbsp;fps path.
+              <code>SDO/MISO</code> is the panel's SPI output, safe to leave unconnected.
+            </p>
+          </div>
+        </div>
+
+        <div class="section-head reveal" style="margin-top:54px;margin-bottom:12px">
+          <div class="section-top">
+            <span class="section-num">05</span>
+            <span class="section-label">Future seals</span>
+          </div>
+          <h2>Roadmap: more displays</h2>
+          <p>
+            Additional panel support is planned, not shipped yet. Today the driver lives in
+            <code>main/st7735.c</code> with controller selection and pin remapping in
+            <code>main/Kconfig.projbuild</code>.
+          </p>
+        </div>
+        <ul class="roadmap-list reveal">
+          <li><strong>More display controllers:</strong> add ST7789, ILI9341, ILI9488, and GC9A01 init/rotation profiles behind the same display API.</li>
+          <li><strong>Faster 480&times;320:</strong> partial-region updates, dirty-rectangle flushing, and optional higher SPI clocks to raise frame rates.</li>
+          <li><strong>Touch calibration UI:</strong> on-device calibration for swap/invert axes and corner mapping.</li>
+          <li><strong>Multi-ROM flash browser &amp; OTA:</strong> manage several flash slots and update firmware over WiFi.</li>
+        </ul>
+      </div>
+    </section>
   </main>
+
+  <!-- ================= FOOTER / GRAVEYARD ================= -->
+  <footer class="footer" id="source">
+    <div class="blood-drip" aria-hidden="true"></div>
+
+    <div class="gothic-floor" aria-hidden="true">
+      <div class="crypt-fence"></div>
+      <div class="crypt-ground"></div>
+
+      <svg class="grave grave-a" viewBox="0 0 80 100" shape-rendering="crispEdges">
+        <g fill="#2a1c1d">
+          <rect x="10" y="20" width="60" height="76"/>
+          <rect x="16" y="10" width="48" height="10"/>
+          <rect x="24" y="4" width="32" height="6"/>
+        </g>
+        <g fill="#4a3335">
+          <rect x="16" y="24" width="6" height="68"/>
+          <rect x="22" y="14" width="36" height="4"/>
+        </g>
+        <g fill="#6b4b4e">
+          <rect x="34" y="34" width="12" height="4"/>
+          <rect x="37" y="38" width="6" height="26"/>
+          <rect x="30" y="46" width="20" height="4"/>
+          <rect x="26" y="70" width="28" height="3"/>
+          <rect x="30" y="78" width="20" height="3"/>
+        </g>
+      </svg>
+
+      <svg class="grave grave-b" viewBox="0 0 60 80" shape-rendering="crispEdges">
+        <g fill="#241718">
+          <rect x="8" y="18" width="44" height="58"/>
+          <rect x="14" y="10" width="32" height="8"/>
+        </g>
+        <g fill="#3f2b2d">
+          <rect x="12" y="22" width="4" height="50"/>
+        </g>
+        <g fill="#6b4b4e">
+          <rect x="26" y="30" width="4" height="18"/>
+          <rect x="20" y="36" width="16" height="4"/>
+        </g>
+      </svg>
+
+      <svg class="grave grave-c" viewBox="0 0 80 100" shape-rendering="crispEdges">
+        <g fill="#2a1c1d">
+          <rect x="10" y="20" width="60" height="76"/>
+          <rect x="18" y="10" width="44" height="10"/>
+          <rect x="26" y="4" width="28" height="6"/>
+        </g>
+        <g fill="#4a3335">
+          <rect x="16" y="24" width="6" height="68"/>
+          <rect x="22" y="14" width="36" height="4"/>
+        </g>
+        <g fill="#6b4b4e">
+          <rect x="26" y="34" width="28" height="4"/>
+          <rect x="32" y="38" width="4" height="12"/>
+          <rect x="44" y="38" width="4" height="12"/>
+          <rect x="32" y="50" width="16" height="4"/>
+        </g>
+      </svg>
+
+      <!-- Pixel fan-art creatures replacing the raven and owl -->
+      <img class="grave-doll" src="assets/rag-doll.png" alt="" width="20" height="20">
+      <img class="grave-wraith" src="assets/skull-wraith.png" alt="" width="18" height="18">
+
+      <svg class="crypt-bones" viewBox="0 0 140 40" shape-rendering="crispEdges">
+        <g fill="#d8cbb8">
+          <rect x="8" y="16" width="58" height="7"/>
+          <rect x="0" y="10" width="12" height="10"/>
+          <rect x="0" y="20" width="12" height="10"/>
+          <rect x="62" y="10" width="12" height="10"/>
+          <rect x="62" y="20" width="12" height="10"/>
+          <rect x="70" y="25" width="56" height="7"/>
+          <rect x="64" y="19" width="12" height="10"/>
+          <rect x="64" y="29" width="12" height="10"/>
+          <rect x="122" y="19" width="12" height="10"/>
+          <rect x="122" y="29" width="12" height="10"/>
+        </g>
+        <g fill="#e8dcc8">
+          <rect x="32" y="4" width="20" height="12"/>
+          <rect x="36" y="16" width="12" height="4"/>
+        </g>
+        <g fill="#0a0204">
+          <rect x="36" y="8" width="4" height="4"/>
+          <rect x="44" y="8" width="4" height="4"/>
+          <rect x="40" y="15" width="4" height="3"/>
+        </g>
+      </svg>
+
+      <svg class="crypt-candle" viewBox="0 0 18 52" shape-rendering="crispEdges">
+        <rect x="5" y="20" width="8" height="30" fill="#d8c4b0"/>
+        <rect x="7" y="24" width="2" height="20" fill="#efe4d2"/>
+        <rect x="3" y="48" width="12" height="4" fill="#3a1a20"/>
+        <g class="flame" fill="#ff5a45">
+          <rect x="7" y="10" width="4" height="8"/>
+          <rect x="8" y="6" width="2" height="4" fill="#ffd76a"/>
+        </g>
+      </svg>
+    </div>
+
+    <div class="wrap footer-content">
+      <div class="footer-grid">
+        <div>
+          <h2>Resurrect a cartridge.</h2>
+          <p>
+            Open-source ESP32-S3 GBA handheld firmware. Source, wiring notes, and release
+            scripts live in the repository; bring your own legally owned ROMs.
+          </p>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/dhruvkotian/retrohandheld" target="_blank" rel="noopener">GitHub ↗</a>
+          <a href="https://github.com/dhruvkotian/retrohandheld#readme" target="_blank" rel="noopener">README ↗</a>
+          <a href="https://github.com/dhruvkotian/retrohandheld/blob/main/WIRING.md" target="_blank" rel="noopener">Wiring ↗</a>
+          <a href="https://github.com/dhruvkotian/retrohandheld/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0 ↗</a>
+          <a href="#top">Ascend ↑</a>
+        </div>
+      </div>
+      <div class="colophon">
+        <span>&copy; <span id="year">2026</span> Dhruv Kotian &middot; dhruvkotian.dev</span>
+        <span>Hand-written HTML/CSS &middot; no trackers &middot; no frameworks</span>
+      </div>
+      <p class="fan-note">
+        Ghost-creature pixel sprites are original fan art inspired by ghost-type Pok&eacute;mon.
+        Pok&eacute;mon &copy; Nintendo / Creatures Inc. / GAME FREAK inc. This project is not affiliated with them.
+        Firmware and emulator sources are licensed under GPL-3.0.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var doc = document.documentElement;
+      var bar = document.getElementById('progress');
+      var year = document.getElementById('year');
+      if (year) year.textContent = String(new Date().getFullYear());
+
+      function onScroll() {
+        var max = doc.scrollHeight - window.innerHeight;
+        var p = max > 0 ? window.scrollY / max : 0;
+        if (bar) bar.style.transform = 'scaleX(' + p.toFixed(4) + ')';
+      }
+      window.addEventListener('scroll', onScroll, { passive: true });
+      onScroll();
+
+      var reveals = document.querySelectorAll('.reveal');
+      if ('IntersectionObserver' in window) {
+        var io = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('in');
+              io.unobserve(entry.target);
+            }
+          });
+        }, { threshold: 0.12 });
+        reveals.forEach(function (el) { io.observe(el); });
+      } else {
+        reveals.forEach(function (el) { el.classList.add('in'); });
+      }
+    })();
+  </script>
 </body>
 </html>
