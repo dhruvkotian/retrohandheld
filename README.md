@@ -17,15 +17,16 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 
 Open the web flasher:
 
-**https://dhruvkotian.github.io/retrohandheld/**
+**https://dhruvkotian.dev/retrohandheld/**
 
 Use Chrome or Edge on desktop, connect the board over USB, and pick the profile
-matching your display. Web Serial requires HTTPS (GitHub Pages provides it) or
-localhost.
+matching your display. Web Serial requires HTTPS (or localhost).
 
-The same page can be hosted on your own site (for example `dhruvkotian.dev`);
-deploy the `docs/` folder and keep the `firmware/` subfolder next to
-`index.html`.
+The flasher is built from the `docs/` folder and deployed by GitHub Actions
+(`.github/workflows/pages.yml`). GitHub Pages redirects the default
+`dhruvkotian.github.io/retrohandheld/` URL to the same page on
+`dhruvkotian.dev`. To host it under another path, deploy `docs/` and keep the
+`firmware/` subfolder next to `index.html`.
 
 ### Command line
 
