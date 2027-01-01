@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 #include "rom_pack.h"
 #include "save.h"
+#include "screenshots.h"
 
 #include "types.h"
 #include "gba.h"
@@ -59,6 +60,9 @@ static bool s_direct_video;
 static bool s_scale2x;
 static int8_t s_vc_to_dy[160];
 static volatile uint32_t s_audio_samples;
+static uint16_t *s_shot_frame;
+static int s_shot_w;
+static int s_shot_h;
 
 /* Latched fast-forward mode: skips the real-time audio pacing and renders
  * every 4th emulated frame so the CPU is not tied to the 60 Hz display.
@@ -445,6 +449,56 @@ static void apply_frameskip(void)
     SetFrameskip(s_fast_forward ? FF_FRAMESKIP : 0);
 }
 
+/* Snapshot the last presented game frame before the pause menu paints over
+ * the framebuffer, so the screenshot option always saves gameplay (never the
+ * menu overlay). */
+static bool snapshot_game_frame(void)
+{
+    if (s_disp == NULL || s_disp->fb == NULL) {
+        return false;
+    }
+    st7735_flush_wait();
+    int w = 0;
+    int h = 0;
+    const uint16_t *src = NULL;
+    if (s_scale2x) {
+        w = s_disp->panel_width;
+        h = s_disp->panel_height;
+        src = s_disp->fb;
+    } else if (s_direct_video) {
+        /* The direct path alternates two 160x107 bands; the frame just
+         * presented is the one not selected for the next frame. */
+        w = 160;
+        h = 107;
+        src = s_game_buf[s_game_back ^ 1];
+    } else {
+        const int yoff = ((int)s_disp->panel_height - 107) / 2;
+        w = s_disp->panel_width;
+        h = 107;
+        src = s_disp->fb + (size_t)yoff * s_disp->panel_width;
+    }
+    if (w <= 0 || h <= 0 || src == NULL) {
+        return false;
+    }
+    if (s_shot_frame == NULL) {
+        size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
+        s_shot_frame = (uint16_t *)heap_caps_malloc(
+            bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_shot_frame == NULL) {
+            s_shot_frame = (uint16_t *)heap_caps_malloc(
+                bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+    }
+    if (s_shot_frame == NULL) {
+        ESP_LOGE(TAG, "no memory for screenshot snapshot");
+        return false;
+    }
+    memcpy(s_shot_frame, src, (size_t)w * (size_t)h * sizeof(uint16_t));
+    s_shot_w = w;
+    s_shot_h = h;
+    return true;
+}
+
 /* ---- In-game pause menu -------------------------------------------------
  * Opened with L+R (L+R+Start still exits immediately). Emulation is stopped
  * at a frame boundary while the menu is up, so state slots and the
@@ -453,6 +507,7 @@ enum {
     MI_SLOT = 0,
     MI_SAVE,
     MI_LOAD,
+    MI_SCREENSHOT,
     MI_CHEATS,
     MI_FF,
     MI_VOLUME,
@@ -569,6 +624,7 @@ static void draw_pause_menu(int sel, int slot, const char *status,
              slot, SAVE_STATE_SLOTS, saveStateExists(slot) ? "saved" : "empty");
     snprintf(lines[MI_SAVE], sizeof(lines[0]), "Save state");
     snprintf(lines[MI_LOAD], sizeof(lines[0]), "Load state");
+    snprintf(lines[MI_SCREENSHOT], sizeof(lines[0]), "Screenshot");
     snprintf(lines[MI_CHEATS], sizeof(lines[0]), "Cheats (%d)",
              cheatsGroupCount());
     snprintf(lines[MI_FF], sizeof(lines[0]), "Fast-forward: %s",
@@ -579,14 +635,14 @@ static void draw_pause_menu(int sel, int slot, const char *status,
     snprintf(lines[MI_EXIT], sizeof(lines[0]), "Save & Exit");
 
     for (int i = 0; i < MI_COUNT; i++) {
-        int y = 18 + i * 10;
+        int y = 17 + i * 9;
         uint16_t bg = (i == sel) ? ST_BLUE : ST_DARK;
         if (i == sel) {
-            st7735_fill_rect(d, 6, y - 1, 148, 10, ST_BLUE);
+            st7735_fill_rect(d, 6, y, 148, 9, ST_BLUE);
         } else {
-            st7735_fill_rect(d, 6, y - 1, 148, 10, ST_DARK);
+            st7735_fill_rect(d, 6, y, 148, 9, ST_DARK);
         }
-        st7735_draw_text(d, 10, y, lines[i], ST_WHITE, bg, 1);
+        st7735_draw_text(d, 10, y + 1, lines[i], ST_WHITE, bg, 1);
     }
 
     if (status != NULL && status[0] != 0) {
@@ -613,6 +669,7 @@ static void run_pause_menu(void)
     int slot = 1;
     char status[48] = "";
     uint16_t status_color = ST_GRAY;
+    bool snap_ok = snapshot_game_frame();
 
     bool dirty = true;
     while (1) {
@@ -717,6 +774,35 @@ static void run_pause_menu(void)
             draw_pause_menu(sel, slot, status, status_color);
             vTaskDelay(pdMS_TO_TICKS(350));
             return;
+        }
+
+        case MI_SCREENSHOT: {
+            snprintf(status, sizeof(status), "Saving screenshot...");
+            status_color = ST_YELLOW;
+            draw_pause_menu(sel, slot, status, status_color);
+            char name[64] = "";
+            char serr[64] = "";
+            bool ok = false;
+            if (!snap_ok) {
+                snprintf(serr, sizeof(serr), "No frame captured");
+            } else {
+                ok = screenshot_save_bmp(s_shot_frame, s_shot_w, s_shot_h,
+                                         name, sizeof(name), serr,
+                                         sizeof(serr));
+            }
+            if (ok) {
+                snprintf(status, sizeof(status), "Saved %.18s", name);
+                status_color = ST_GREEN;
+                ESP_LOGI(TAG, "screenshot saved: %s", name);
+            } else {
+                snprintf(status, sizeof(status), "%s",
+                         serr[0] ? serr : "Screenshot failed");
+                status_color = ST_RED;
+                ESP_LOGE(TAG, "screenshot failed: %s",
+                         serr[0] ? serr : "unknown");
+            }
+            dirty = true;
+            break;
         }
 
         case MI_CHEATS:

@@ -43,6 +43,8 @@ typedef struct {
     bool clip_on;          // optional logical row clip for partial redraws
     int clip_y0;
     int clip_y1;
+    bool bl_pwm;           // backlight driven by LEDC PWM
+    int bl_brightness;     // current backlight percent (0-100)
 } st7735_t;
 
 /* Legacy initializer: original ST7735 160x128 panel. */
@@ -55,6 +57,15 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
                        uint32_t clock_hz, bool bgr, bool invert);
 
 void st7735_set_rotation(st7735_t *d, uint8_t rotation);
+
+/* Backlight brightness, 0-100%. No-op when the board has no backlight pin.
+ * Uses LEDC PWM when available, otherwise switches the pin on/off. */
+void st7735_set_backlight(st7735_t *d, int percent);
+
+/* Draw a host-order RGB565 image scaled nearest-neighbour into a logical
+ * rectangle (x, y, w, h). */
+void st7735_draw_rgb565_image(st7735_t *d, int x, int y, int w, int h,
+                              const uint16_t *src, int src_w, int src_h);
 
 void st7735_set_clip_rows(st7735_t *d, int y0, int y1);
 void st7735_clear_clip(st7735_t *d);

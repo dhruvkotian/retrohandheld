@@ -3,6 +3,7 @@
 
 #include <string.h>
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
@@ -96,13 +97,93 @@ static inline void cs_high(st7735_t *d) { gpio_set_level(d->cs, 1); }
 static inline void dc_cmd(st7735_t *d)  { gpio_set_level(d->dc, 0); }
 static inline void dc_data(st7735_t *d) { gpio_set_level(d->dc, 1); }
 
-static int bl_on_level(void)
+static bool bl_active_high(void)
 {
 #if defined(CONFIG_BOARD_LCD_BL_ACTIVE_HIGH) && CONFIG_BOARD_LCD_BL_ACTIVE_HIGH
-    return 1;
+    return true;
 #else
-    return 0;
+    return false;
 #endif
+}
+
+static int bl_on_level(void)
+{
+    return bl_active_high() ? 1 : 0;
+}
+
+#define BL_PWM_MODE      LEDC_LOW_SPEED_MODE
+#define BL_PWM_TIMER     LEDC_TIMER_0
+#define BL_PWM_CHANNEL   LEDC_CHANNEL_0
+#define BL_PWM_FREQ_HZ   5000
+#define BL_PWM_RES       LEDC_TIMER_10_BIT
+#define BL_PWM_MAX       1023u
+
+static bool backlight_init_pin(st7735_t *d)
+{
+    if (d->bl < 0) {
+        return false;
+    }
+    /* Use full drive strength: some 4-inch modules have a transistor or LED
+     * load on BL_EN, and the default drive can sag on long jumpers. */
+    (void)gpio_set_drive_capability((gpio_num_t)d->bl, GPIO_DRIVE_CAP_3);
+
+    ledc_timer_config_t timer = {
+        .speed_mode = BL_PWM_MODE,
+        .duty_resolution = BL_PWM_RES,
+        .timer_num = BL_PWM_TIMER,
+        .freq_hz = BL_PWM_FREQ_HZ,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    if (ledc_timer_config(&timer) == ESP_OK) {
+        ledc_channel_config_t channel = {
+            .gpio_num = d->bl,
+            .speed_mode = BL_PWM_MODE,
+            .channel = BL_PWM_CHANNEL,
+            .intr_type = LEDC_INTR_DISABLE,
+            .timer_sel = BL_PWM_TIMER,
+            .duty = BL_PWM_MAX,
+            .hpoint = 0,
+            .flags.output_invert = !bl_active_high(),
+        };
+        if (ledc_channel_config(&channel) == ESP_OK) {
+            return true;
+        }
+        ESP_LOGW(TAG, "backlight PWM init failed; using on/off GPIO");
+    } else {
+        ESP_LOGW(TAG, "backlight PWM timer failed; using on/off GPIO");
+    }
+
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << d->bl,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    (void)gpio_config(&io);
+    gpio_set_level(d->bl, bl_on_level());
+    return false;
+}
+
+void st7735_set_backlight(st7735_t *d, int percent)
+{
+    if (d == NULL || d->bl < 0) {
+        return;
+    }
+    if (percent < 0) {
+        percent = 0;
+    } else if (percent > 100) {
+        percent = 100;
+    }
+    d->bl_brightness = percent;
+    if (d->bl_pwm) {
+        uint32_t duty = ((uint32_t)percent * BL_PWM_MAX + 50u) / 100u;
+        (void)ledc_set_duty(BL_PWM_MODE, BL_PWM_CHANNEL, duty);
+        (void)ledc_update_duty(BL_PWM_MODE, BL_PWM_CHANNEL);
+    } else {
+        int on = bl_on_level();
+        gpio_set_level(d->bl, percent > 0 ? on : !on);
+    }
 }
 
 // Small transfers (commands/arguments, <=4 bytes per transaction).
@@ -326,9 +407,6 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
     d->fb_pixels = max_px;
 
     uint64_t io_mask = (1ULL << cs) | (1ULL << dc) | (1ULL << rst);
-    if (bl >= 0) {
-        io_mask |= (1ULL << bl);
-    }
     gpio_config_t io = {
         .pin_bit_mask = io_mask,
         .mode = GPIO_MODE_OUTPUT,
@@ -338,12 +416,8 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
     };
     ESP_ERROR_CHECK(gpio_config(&io));
 
-    if (bl >= 0) {
-        /* Use full drive strength: some 4-inch modules have a transistor or
-         * LED load on BL_EN, and the default drive can sag on long jumpers. */
-        (void)gpio_set_drive_capability((gpio_num_t)bl, GPIO_DRIVE_CAP_3);
-        gpio_set_level(bl, bl_on_level());
-    }
+    d->bl_pwm = backlight_init_pin(d);
+    d->bl_brightness = 100;
 
     cs_high(d);
     dc_data(d);
@@ -386,7 +460,7 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
     /* Re-assert the backlight after panel reset/init so a module that needs
      * the enable line stable after power-up always lights. */
     if (bl >= 0) {
-        gpio_set_level(bl, bl_on_level());
+        st7735_set_backlight(d, d->bl_brightness);
     }
 
     ESP_LOGI(TAG, "%s initialised: panel %ux%u (logical %ux%u x%u), spi %u Hz, bgr=%d inv=%d fb=%s, bl=%d",
@@ -716,6 +790,50 @@ void st7735_flush_wait(void)
 {
     st7735_bus_lock();
     st7735_bus_unlock();
+}
+
+void st7735_draw_rgb565_image(st7735_t *d, int x, int y, int w, int h,
+                              const uint16_t *src, int src_w, int src_h)
+{
+    if (d == NULL || d->fb == NULL || src == NULL ||
+        src_w <= 0 || src_h <= 0 || w <= 0 || h <= 0) {
+        return;
+    }
+    int x0 = x;
+    int y0 = y;
+    int x1 = x + w;
+    int y1 = y + h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int)d->width) x1 = d->width;
+    if (y1 > (int)d->height) y1 = d->height;
+    if (d->clip_on) {
+        if (y0 < d->clip_y0) y0 = d->clip_y0;
+        if (y1 > d->clip_y1) y1 = d->clip_y1;
+    }
+    if (x1 <= x0 || y1 <= y0) {
+        return;
+    }
+    const int scale = d->ui_scale;
+    const int stride = d->panel_width;
+    for (int ly = y0; ly < y1; ly++) {
+        int sy = ((ly - y) * src_h) / h;
+        if (sy >= src_h) sy = src_h - 1;
+        const uint16_t *srow = src + sy * src_w;
+        int py = ly * scale;
+        for (int lx = x0; lx < x1; lx++) {
+            int sx = ((lx - x) * src_w) / w;
+            if (sx >= src_w) sx = src_w - 1;
+            uint16_t c = bswap16(srow[sx]);
+            int px = lx * scale;
+            for (int dy = 0; dy < scale; dy++) {
+                uint16_t *dst = &d->fb[(py + dy) * stride + px];
+                for (int dx = 0; dx < scale; dx++) {
+                    dst[dx] = c;
+                }
+            }
+        }
+    }
 }
 
 void st7735_draw_text_trans(st7735_t *d, int x, int y, const char *text,

@@ -5,11 +5,14 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 
 - Prebuilt firmware for two board profiles
 - Browser web flasher (ESP Web Tools) and one-command `esptool` script
+- Main menu with Game Library, Settings (volume and brightness), and Gallery
+- Screenshot capture from the in-game pause menu to `/screenshots/` on SD
 - ROM browser with menu/detail screens and launch preview
 - Save files, save states, cheats, latched fast-forward, in-game pause menu
 - WiFi ROM uploader with on-screen QR code (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
 - No-SD fallback: upload and play a ROM directly from internal flash
-- Optional I2S audio output (MAX98357A, PCM5102A, ES8311) with in-game volume control
+- Optional I2S audio output (MAX98357A, PCM5102A, ES8311) with volume control
+- Backlight PWM brightness control with NVS persistence
 - Configurable board profile (display controller, pins, touch, audio, WiFi) via Kconfig
 
 ## Install
@@ -60,15 +63,14 @@ esptool.py --chip esp32s3 write_flash --flash_mode dio --flash_freq 80m --flash_
 ### ROMs from microSD
 
 Format a card as FAT32 and place ROMs in `/roms/*.gba`. Saves go to
-`/saves/*.sav`, save states to `/states/`, and optional cheat files to
-`/cheats/*.cht`.
+`/saves/*.sav`, save states to `/states/`, optional cheat files to
+`/cheats/*.cht`, and screenshots to `/screenshots/*.bmp`.
 
 ### WiFi uploader
 
 The device runs an HTTP upload portal:
 
-- Automatically on boot when **no SD card is mounted and no ROM is stored in flash**
-- On demand by pressing **L** in the ROM menu
+- On demand by pressing **L** in **Game Library** (or on the SD mount-error screen)
 
 **SoftAP mode (prebuilt firmware):** join the WiFi network `ESP32-GBA`
 (password `retrohandheld`) and open <http://192.168.4.1/>.
@@ -91,22 +93,31 @@ deleting uploaded files.
 
 All buttons are active-low to GND.
 
-| Button | Menu | In game | In-game menu |
-|---|---|---|---|
-| Up / Down | Select ROM | D-pad | Select item |
-| Left / Right | — | D-pad | Change slot / toggle FF / volume |
-| A / Start | Open ROM / confirm | A / Start | Activate item / volume +5% |
-| B / Select | Rescan SD / back | B / Select | Resume |
-| L | Open WiFi portal | — | — |
-| R | — | — | — |
+| Button | Main menu / lists | Settings | Game Library / Gallery | In game | In-game menu |
+|---|---|---|---|---|---|
+| Up / Down | Select item / row | Select Volume or Brightness | Select ROM / screenshot | D-pad | Select item |
+| Left / Right | — | Adjust value (−/+5%) | — | D-pad | Change slot / FF / volume |
+| A / Start | Open / view / confirm | — | Open detail / view image | A / Start | Activate item / volume +5% |
+| B | Back / Home | Back to main menu | Back to main menu | B / Select | Resume |
+| Select | — | — | Rescan SD / gallery | — | Resume |
+| L | — | — | Open WiFi portal (library) | — | — |
+| R | — | — | — | — | — |
 
+- **Main menu:** Game Library, Settings (Volume and Brightness), and Gallery.
+- **Settings:** Volume (0–100%) and Brightness (10–100%) adjust in 5% steps;
+  both persist in NVS (`espgba/vol`, `espgba/bright`). Brightness drives the
+  LCD backlight with PWM when the pin supports it.
+- **Gallery:** lists BMP screenshots saved in `/screenshots/` on the microSD
+  card (newest first), with preview and Prev/Next browsing.
 - **L + R** opens the in-game menu (pauses emulation).
 - **L + R + Start** flushes the save and restarts to the menu.
-- In-game menu items: save state, load state, cheats, fast-forward, volume,
-  resume, save & exit. Fast-forward is latched ON/OFF and persists in NVS.
-  Volume is 0-100% in 5% steps (default 80%) and also persists in NVS.
-- Touch (4.0" profile) is supported for menu/detail interaction; physical
-  buttons remain the primary gameplay and menu controls.
+- In-game menu items: save state, load state, screenshot, cheats,
+  fast-forward, volume, resume, save & exit. Selecting **Screenshot** saves
+  the current gameplay frame as `/screenshots/shot_NNNN.bmp`.
+  Fast-forward is latched ON/OFF and persists in NVS. Volume is 0-100% in 5%
+  steps (default 80%) and also persists in NVS.
+- Touch (4.0" profile) is supported for all menu, settings, gallery, detail,
+  and portal screens; physical buttons remain the primary gameplay controls.
 
 ### Audio
 

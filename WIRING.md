@@ -85,9 +85,11 @@ used for menu/detail navigation.
 Calibration options: `CONFIG_BOARD_TOUCH_SWAP_XY`,
 `CONFIG_BOARD_TOUCH_INVERT_X`, `CONFIG_BOARD_TOUCH_INVERT_Y`. The `st7796s`
 profile enables all three for the tested 4.0" module (panel rotated/mirrored
-relative to the display). Touch is used for the on-screen bottom buttons
-(`UP/DOWN/OPEN/RESCAN/WIFI`, `PLAY/BACK`, `RETRY/WIFI`, `EXIT/RESCAN`) and
-for tapping ROM rows directly; PENIRQ is not required. GPIO39–42 are
+relative to the display). Touch is used for the on-screen bottom buttons on
+the main menu, library, settings, gallery, detail, SD-error, and portal
+screens (for example `UP/DN/A/B/SC/L` on the library, `−/+` in settings, and
+`PREV/BACK/NEXT` in gallery preview), and for tapping menu cards, rows, and
+gallery items directly; PENIRQ is not required. GPIO39–42 are
 JTAG pins; they are fine for touch as long as an external JTAG probe is not
 attached. Avoid reusing pins already assigned to buttons, SD CS, or LCD
 control.
@@ -195,9 +197,16 @@ boot continues with silent audio and an error in the log.
 
 ### Volume control
 
-Volume is 0–100% (default 80%) and is persisted in NVS (`espgba/vol`). In the
-in-game pause menu, select **Volume** and press Left/Right to change it in 5%
-steps; A/Start adds 5%. The setting is applied in software on the I2S stream.
+Volume is 0–100% (default 80%) and is persisted in NVS (`espgba/vol`). Adjust
+it in **Main menu → Settings → Volume** (Left/Right, or the on-screen −/+
+buttons) or in the in-game pause menu in 5% steps. The setting is applied in
+software on the I2S stream.
+
+Brightness is 10–100% (default 100%) and is persisted in NVS
+(`espgba/bright`). Adjust it in **Main menu → Settings → Brightness**. On
+boards with a backlight GPIO the driver uses LEDC PWM and preserves the
+configured active-high/active-low polarity; without PWM support it falls
+back to on/off switching.
 
 ### Bluetooth audio
 
@@ -228,17 +237,28 @@ to GND. Internal pull-ups are enabled, so no external resistors are needed.
 
 ## Controls
 
-- Menu: Up/Down selects a ROM, A or Start opens the detail screen,
-  Select or B rescans the SD card. L opens the WiFi upload portal.
-- Detail: A or Start launches the game, B returns to the menu.
+- Main menu: Up/Down selects Game Library, Settings, or Gallery; A/Start
+  opens the selection.
+- Game Library: Up/Down selects a ROM, A or Start opens the detail screen,
+  B returns to the main menu, Select rescans the SD card, and L opens the
+  WiFi upload portal.
+- Detail: A or Start launches the game, B returns to the library.
+- Settings: Up/Down selects Volume or Brightness, Left/Right adjusts the
+  selected value by 5%, B returns to the main menu. Both values are stored
+  in NVS and restored on boot.
+- Gallery: Up/Down selects a screenshot, A/Start opens the preview,
+  Left/Right browses previews, B returns, and Select rescans `/screenshots/`.
+  Screenshots are saved as `/screenshots/shot_NNNN.bmp`.
 - In game:
   - `L + R`: opens the in-game menu (pauses emulation).
   - `L + R + Start`: flushes the save and restarts to the menu.
 - In-game menu:
   - `Up/Down` selects an item, `Left/Right` changes the save-state slot
     (1-5), toggles fast-forward, or adjusts volume by 5% on the Volume item.
-  - `A/Start` activates the selected item (Save state, Load state, Cheats,
-    Fast-forward ON/OFF, Volume +5%, Resume, Save & Exit).
+  - `A/Start` activates the selected item (Save state, Load state,
+    Screenshot, Cheats, Fast-forward ON/OFF, Volume +5%, Resume, Save & Exit).
+  - Screenshot saves the current gameplay frame (not the menu overlay) to
+    the microSD card as `/screenshots/shot_NNNN.bmp`.
   - Cheats submenu: `Up/Down` selects a loaded cheat, `A/Start` toggles it
     live, `B/Select` returns to the game menu.
   - `B/Select` resumes the game.
@@ -246,8 +266,10 @@ to GND. Internal pull-ups are enabled, so no external resistors are needed.
     renders every fourth emulated frame); its state is stored in NVS and
     survives reboots. An `FF` badge is shown on the game image when active.
   - Volume (0-100%, 5% steps) is stored in NVS and restored on boot.
-- SD mount error screen: A or Start retries mounting the card.
-- WiFi portal screen: L or Start leaves the portal and returns to the menu.
+- SD mount error screen: A or Start retries mounting the card, L opens the
+  WiFi portal, B returns to the main menu.
+- WiFi portal screen: B/Select leaves the portal and returns to the previous
+  screen; A/Start rescans storage.
 
 ## Building for a profile
 

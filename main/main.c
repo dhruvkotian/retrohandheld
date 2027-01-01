@@ -2,6 +2,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "audio.h"
 #include "board_pins.h"
 #include "buttons.h"
 #include "driver/gpio.h"
@@ -12,9 +13,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "gba_runner.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "qr.h"
 #include "rom_pack.h"
+#include "screenshots.h"
 #include "sd_card.h"
 #include "st7735.h"
 #include "touch.h"
@@ -22,23 +25,45 @@
 
 static const char *TAG = "retro";
 
+#define SETTINGS_NVS_NS "espgba"
+#define SETTINGS_NVS_BRIGHT "bright"
+#define BRIGHTNESS_MIN 10
+#define BRIGHTNESS_MAX 100
+#define BRIGHTNESS_STEP 5
+
 static st7735_t s_disp;
 static rom_list_t *s_roms;
+static screenshot_list_t *s_gallery;
 static sdmmc_card_t *s_card;
 static esp_err_t s_sd_err = ESP_FAIL;
 static bool s_sd_mounted;
 
 typedef enum {
-    SCREEN_MENU = 0,
+    SCREEN_HOME = 0,
+    SCREEN_LIBRARY,
     SCREEN_DETAIL,
     SCREEN_LAUNCH,
     SCREEN_SD_ERROR,
     SCREEN_PORTAL,
+    SCREEN_SETTINGS,
+    SCREEN_GALLERY,
+    SCREEN_GALLERY_VIEW,
 } screen_t;
 
-static screen_t s_screen = SCREEN_MENU;
+static screen_t s_screen = SCREEN_HOME;
+static screen_t s_portal_back = SCREEN_HOME;
+static int s_home_sel = 0;
+static int s_settings_sel = 0;
 static int s_selected = 0;
 static int s_top = 0;
+static int s_gallery_sel = 0;
+static int s_gallery_top = 0;
+static int s_brightness = BRIGHTNESS_MAX;
+static uint16_t *s_gallery_pixels;
+static int s_gallery_img_w;
+static int s_gallery_img_h;
+static bool s_gallery_img_ok;
+static char s_gallery_img_err[64];
 static char s_launch_err[96];
 static bool s_touch_down;
 
@@ -56,9 +81,12 @@ typedef struct {
     bool primary;
 } touch_btn_t;
 
+static const touch_btn_t k_home_btns[] = {
+    {"UP", "UP", false}, {"DOWN", "DN", false}, {"OPEN", "A", true},
+};
 static const touch_btn_t k_menu_btns[] = {
     {"UP", "UP", false}, {"DOWN", "DN", false}, {"OPEN", "A", true},
-    {"RESCAN", "B", false}, {"WIFI", "L", false},
+    {"BACK", "B", false}, {"SCAN", "SC", false}, {"WIFI", "L", false},
 };
 static const touch_btn_t k_detail_btns[] = {
     {"PLAY", "A", true}, {"BACK", "B", false},
@@ -66,8 +94,19 @@ static const touch_btn_t k_detail_btns[] = {
 static const touch_btn_t k_launch_btns[] = {
     {"BACK", "B", false},
 };
+static const touch_btn_t k_settings_btns[] = {
+    {"UP", "UP", false}, {"DOWN", "DN", false}, {"-", "-", false},
+    {"+", "+", false}, {"BACK", "B", false},
+};
+static const touch_btn_t k_gallery_btns[] = {
+    {"UP", "UP", false}, {"DOWN", "DN", false}, {"VIEW", "A", true},
+    {"BACK", "B", false}, {"SCAN", "SC", false},
+};
+static const touch_btn_t k_gallery_view_btns[] = {
+    {"PREV", "PRV", false}, {"BACK", "B", true}, {"NEXT", "NXT", false},
+};
 static const touch_btn_t k_sd_error_btns[] = {
-    {"RETRY", "A", true}, {"WIFI", "L", false},
+    {"RETRY", "A", true}, {"WIFI", "L", false}, {"HOME", "B", false},
 };
 static const touch_btn_t k_portal_btns[] = {
     {"EXIT", "B", true}, {"RESCAN", "A", false},
@@ -94,6 +133,52 @@ static const touch_btn_t k_portal_btns[] = {
 #define UI_RED        RGB565(255, 96, 112)
 #define UI_YELLOW     RGB565(255, 208, 96)
 
+static int clamp_brightness(int percent)
+{
+    if (percent < BRIGHTNESS_MIN) {
+        return BRIGHTNESS_MIN;
+    }
+    if (percent > BRIGHTNESS_MAX) {
+        return BRIGHTNESS_MAX;
+    }
+    return percent;
+}
+
+static void load_brightness(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(SETTINGS_NVS_NS, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    uint8_t v = (uint8_t)BRIGHTNESS_MAX;
+    if (nvs_get_u8(h, SETTINGS_NVS_BRIGHT, &v) == ESP_OK && v >= 10 && v <= 100) {
+        s_brightness = clamp_brightness((int)v);
+    }
+    nvs_close(h);
+}
+
+static void store_brightness(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(SETTINGS_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, SETTINGS_NVS_BRIGHT, (uint8_t)s_brightness);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void brightness_set(int percent)
+{
+    int v = clamp_brightness(percent);
+    if (v == s_brightness) {
+        return;
+    }
+    s_brightness = v;
+    st7735_set_backlight(&s_disp, s_brightness);
+    store_brightness();
+    ESP_LOGI(TAG, "brightness %d%%", s_brightness);
+}
+
 static int menu_row_height(void)
 {
     if (!touch_available()) {
@@ -109,12 +194,7 @@ static int content_bottom(void)
 
 static int visible_rows(void)
 {
-    int rows;
-    if (touch_available()) {
-        rows = (content_bottom() - UI_LIST_TOP) / menu_row_height();
-    } else {
-        rows = ((int)s_disp.height - 44) / 14 + 1;
-    }
+    int rows = (content_bottom() - UI_LIST_TOP) / menu_row_height();
     if (rows < 3) {
         rows = 3;
     }
@@ -387,7 +467,372 @@ static void ensure_selected_visible(void)
     }
 }
 
-static void draw_menu_screen(void)
+/* ---- Main menu / settings / gallery ------------------------------------ */
+
+#define HOME_ITEM_COUNT 3
+static const char *const k_home_titles[HOME_ITEM_COUNT] = {
+    "GAME LIBRARY", "SETTINGS", "GALLERY",
+};
+static const char *const k_home_subtitles[HOME_ITEM_COUNT] = {
+    "Play GBA ROMs", "Volume & light", "Saved screenshots",
+};
+
+static uint16_t home_accent(int idx)
+{
+    switch (idx) {
+    case 0: return UI_ACCENT;
+    case 1: return UI_CYAN;
+    default: return UI_GREEN;
+    }
+}
+
+static void home_layout(int *card_y, int *item_h)
+{
+    int top = UI_LIST_TOP - 2;
+    int card_h = content_bottom() - top;
+    int gap = 4;
+    int h = (card_h - 6 - gap * (HOME_ITEM_COUNT - 1)) / HOME_ITEM_COUNT;
+    if (h < 20) {
+        h = 20;
+    }
+    *card_y = top;
+    *item_h = h;
+}
+
+static int home_item_at(int y)
+{
+    int card_y = 0, item_h = 0;
+    home_layout(&card_y, &item_h);
+    int start = card_y + 3;
+    for (int i = 0; i < HOME_ITEM_COUNT; i++) {
+        int y0 = start + i * (item_h + 4);
+        if (y >= y0 && y < y0 + item_h) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void draw_home_screen(void)
+{
+    int w = (int)s_disp.width;
+    draw_background();
+    draw_header("MAIN MENU", NULL);
+
+    int card_y = 0, item_h = 0;
+    home_layout(&card_y, &item_h);
+    draw_card(6, card_y, w - 12, content_bottom() - card_y);
+
+    int start_y = card_y + 3;
+    int title_scale = (w >= 200) ? 2 : 1;
+    int title_h = 8 * title_scale;
+    for (int i = 0; i < HOME_ITEM_COUNT; i++) {
+        int y = start_y + i * (item_h + 4);
+        int x = 9;
+        int iw = w - 18;
+        int rh = item_h;
+        bool hi = (i == s_home_sel);
+        if (hi) {
+            st7735_blend_rect(&s_disp, x, y, iw, rh, UI_SELECT, 225);
+            st7735_fill_rect(&s_disp, x, y, 3, rh, UI_CYAN);
+            st7735_fill_rect(&s_disp, x + 3, y, iw - 3, 1,
+                             UI_SELECT_EDGE);
+        } else {
+            st7735_blend_rect(&s_disp, x, y, iw, rh, RGB565(22, 38, 72),
+                              90);
+        }
+        uint16_t accent = home_accent(i);
+        int icon_sz = 14;
+        int ix = x + 8;
+        int iy = y + (rh - icon_sz) / 2;
+        st7735_fill_rect(&s_disp, ix, iy, icon_sz, icon_sz, accent);
+        st7735_fill_rect(&s_disp, ix + 3, iy + 3, 8, 8,
+                         hi ? UI_SELECT : RGB565(13, 21, 43));
+        st7735_fill_rect(&s_disp, ix + 5, iy + 5, 4, 4,
+                         hi ? UI_CYAN : accent);
+
+        int tx = x + 28;
+        int content_h = title_h + 3 + 8;
+        int ty = y + (rh - content_h) / 2;
+        ui_draw_text(tx, ty, k_home_titles[i], UI_TEXT,
+                     hi ? UI_SELECT : UI_CARD, title_scale);
+        int sub_cols = (x + iw - 6 - tx) / 6;
+        if (sub_cols < 4) {
+            sub_cols = 4;
+        }
+        draw_clipped_text(tx, ty + title_h + 3, sub_cols,
+                          k_home_subtitles[i],
+                          hi ? UI_TEXT : UI_MUTED,
+                          hi ? UI_SELECT : UI_CARD);
+    }
+
+    if (touch_available()) {
+        draw_touch_bar(k_home_btns, 3);
+    } else {
+        draw_footer("UP/DN A:OPEN");
+    }
+    present_screen();
+}
+
+#define SETTINGS_ROW_COUNT 2
+static void settings_layout(int *card_y, int *row_h)
+{
+    int top = UI_LIST_TOP - 2;
+    int card_h = content_bottom() - top;
+    int rh = (card_h - 10) / SETTINGS_ROW_COUNT;
+    if (rh < 20) {
+        rh = 20;
+    }
+    *card_y = top;
+    *row_h = rh;
+}
+
+static int settings_row_at(int y)
+{
+    int card_y = 0, row_h = 0;
+    settings_layout(&card_y, &row_h);
+    int start = card_y + 3;
+    for (int i = 0; i < SETTINGS_ROW_COUNT; i++) {
+        int y0 = start + i * (row_h + 4);
+        if (y >= y0 && y < y0 + row_h) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void draw_settings_screen(void)
+{
+    static const char *const labels[SETTINGS_ROW_COUNT] = {
+        "VOLUME", "BRIGHTNESS",
+    };
+    int w = (int)s_disp.width;
+    draw_background();
+    draw_header("SETTINGS", NULL);
+
+    int card_y = 0, row_h = 0;
+    settings_layout(&card_y, &row_h);
+    draw_card(6, card_y, w - 12, content_bottom() - card_y);
+
+    int values[SETTINGS_ROW_COUNT] = { audio_get_volume(), s_brightness };
+    bool enabled[SETTINGS_ROW_COUNT] = { true, s_disp.bl >= 0 };
+    uint16_t fill_colors[SETTINGS_ROW_COUNT] = { UI_CYAN, UI_YELLOW };
+    int start_y = card_y + 3;
+
+    for (int i = 0; i < SETTINGS_ROW_COUNT; i++) {
+        int y = start_y + i * (row_h + 4);
+        int x = 9;
+        int iw = w - 18;
+        bool hi = (i == s_settings_sel);
+        if (hi) {
+            st7735_blend_rect(&s_disp, x, y, iw, row_h, UI_SELECT, 225);
+            st7735_fill_rect(&s_disp, x, y, 3, row_h, UI_CYAN);
+            st7735_fill_rect(&s_disp, x + 3, y, iw - 3, 1,
+                             UI_SELECT_EDGE);
+        } else {
+            st7735_blend_rect(&s_disp, x, y, iw, row_h,
+                              RGB565(22, 38, 72), 70);
+        }
+
+        int content_h = 8 + 4 + 10;
+        int cy = y + (row_h - content_h) / 2;
+        ui_draw_text(15, cy, labels[i], UI_TEXT,
+                     hi ? UI_SELECT : UI_CARD, 1);
+        char val[16];
+        if (enabled[i]) {
+            snprintf(val, sizeof(val), "%d%%", values[i]);
+        } else {
+            snprintf(val, sizeof(val), "N/A");
+        }
+        int vlen = (int)strlen(val);
+        ui_draw_text(w - 15 - vlen * 6, cy, val,
+                     enabled[i] ? fill_colors[i] : UI_MUTED,
+                     hi ? UI_SELECT : UI_CARD, 1);
+
+        int bx = 15;
+        int bw = w - 30;
+        int by = cy + 12;
+        int bh = 10;
+        st7735_fill_rect(&s_disp, bx, by, bw, bh, UI_TRACK);
+        st7735_fill_rect(&s_disp, bx, by, bw, 1, UI_BORDER);
+        if (enabled[i] && values[i] > 0) {
+            int fill = (bw * values[i]) / 100;
+            if (fill < 1) {
+                fill = 1;
+            }
+            st7735_fill_rect(&s_disp, bx, by + 1, fill, bh - 1,
+                             fill_colors[i]);
+        }
+    }
+
+    if (touch_available()) {
+        draw_touch_bar(k_settings_btns, 5);
+    } else {
+        draw_footer("UP/DN L/R ADJ B:BACK");
+    }
+    present_screen();
+}
+
+static void draw_gallery_screen(void)
+{
+    int w = (int)s_disp.width;
+    draw_background();
+
+    int count = s_gallery != NULL ? s_gallery->count : 0;
+    char counter[24] = "";
+    if (count > 0) {
+        snprintf(counter, sizeof(counter), "%d/%d", s_gallery_sel + 1,
+                 count);
+    }
+    draw_header("GALLERY", counter);
+
+    int card_y = UI_LIST_TOP - 2;
+    int card_h = content_bottom() - card_y;
+    draw_card(6, card_y, w - 12, card_h);
+    int cols = (w - 28) / 6;
+    if (cols < 8) {
+        cols = 8;
+    }
+
+    if (!sd_card_is_mounted()) {
+        int y = card_y + 10;
+        draw_clipped_text(14, y, cols, "SD CARD NOT MOUNTED", UI_RED,
+                          UI_CARD);
+        y += 16;
+        draw_clipped_text(14, y, cols, "Insert card, then SCAN",
+                          UI_TEXT, UI_CARD);
+        y += 12;
+        draw_clipped_text(14, y, cols, "Screenshots folder:", UI_MUTED,
+                          UI_CARD);
+        y += 11;
+        draw_clipped_text(14, y, cols, "/screenshots/", UI_CYAN, UI_CARD);
+    } else if (count == 0) {
+        int y = card_y + 10;
+        draw_clipped_text(14, y, cols, "NO SCREENSHOTS YET", UI_YELLOW,
+                          UI_CARD);
+        y += 16;
+        draw_clipped_text(14, y, cols, "In game: L+R menu", UI_MUTED,
+                          UI_CARD);
+        y += 11;
+        draw_clipped_text(14, y, cols, "Choose Screenshot", UI_GREEN,
+                          UI_CARD);
+        y += 14;
+        draw_clipped_text(14, y, cols, "Saved to /screenshots/", UI_MUTED,
+                          UI_CARD);
+    } else {
+        int rows = visible_rows();
+        int row_h = menu_row_height();
+        if (s_gallery_sel < s_gallery_top) {
+            s_gallery_top = s_gallery_sel;
+        }
+        if (s_gallery_sel >= s_gallery_top + rows) {
+            s_gallery_top = s_gallery_sel - rows + 1;
+        }
+        if (s_gallery_top < 0) {
+            s_gallery_top = 0;
+        }
+        int label_cols = (w - 23 - 9) / 6;
+        if (label_cols < 8) {
+            label_cols = 8;
+        }
+        if (label_cols > 50) {
+            label_cols = 50;
+        }
+        for (int row = 0; row < rows; row++) {
+            int idx = s_gallery_top + row;
+            if (idx >= count) {
+                break;
+            }
+            int y = UI_LIST_TOP + row * row_h;
+            int rh = row_h - 2;
+            bool hi = (idx == s_gallery_sel);
+            uint16_t bg = UI_CARD;
+            if (hi) {
+                st7735_blend_rect(&s_disp, 8, y, w - 16, rh, UI_SELECT,
+                                  225);
+                st7735_fill_rect(&s_disp, 8, y, 3, rh, UI_CYAN);
+                st7735_fill_rect(&s_disp, 11, y, w - 19, 1,
+                                 UI_SELECT_EDGE);
+                bg = UI_SELECT;
+            }
+            int iy = y + (rh - 6) / 2;
+            uint16_t icol = hi ? UI_CYAN : UI_ACCENT;
+            st7735_fill_rect(&s_disp, 14, iy, 6, 6, icol);
+            st7735_fill_rect(&s_disp, 16, iy + 2, 2, 2, bg);
+
+            char label[64];
+            snprintf(label, sizeof(label), "%s", s_gallery->items[idx].name);
+            char *dot = strrchr(label, '.');
+            if (dot != NULL) {
+                *dot = '\0';
+            }
+            if ((int)strlen(label) > label_cols) {
+                label[label_cols] = '\0';
+            }
+            int ty = y + (rh - 8) / 2;
+            ui_draw_text(23, ty, label, UI_TEXT, bg, 1);
+        }
+    }
+
+    if (touch_available()) {
+        draw_touch_bar(k_gallery_btns, 5);
+    } else {
+        draw_footer("UP/DN A:VIEW B:BACK");
+    }
+    present_screen();
+}
+
+static void draw_gallery_view_screen(void)
+{
+    int w = (int)s_disp.width;
+    int h = (int)s_disp.height;
+
+    if (s_gallery_img_ok && s_gallery_pixels != NULL &&
+        s_gallery_img_w > 0 && s_gallery_img_h > 0) {
+        st7735_fill(&s_disp, ST_BLACK);
+        int bottom = h - (touch_available() ? TOUCH_BAR_H : 14);
+        int dw = w;
+        int dh = (int)(((long)w * s_gallery_img_h) / s_gallery_img_w);
+        if (dh > bottom) {
+            dh = bottom;
+            dw = (int)(((long)bottom * s_gallery_img_w) /
+                       s_gallery_img_h);
+        }
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+        int dx = (w - dw) / 2;
+        int dy = (bottom - dh) / 2;
+        st7735_draw_rgb565_image(&s_disp, dx, dy, dw, dh,
+                                 s_gallery_pixels, s_gallery_img_w,
+                                 s_gallery_img_h);
+    } else {
+        draw_background();
+        draw_header("GALLERY", NULL);
+        int top = UI_LIST_TOP - 2;
+        draw_card(6, top, w - 12, content_bottom() - top);
+        int cols = (w - 28) / 6;
+        if (cols < 8) {
+            cols = 8;
+        }
+        int y = top + 10;
+        draw_clipped_text(14, y, cols, "CANNOT LOAD SCREENSHOT", UI_RED,
+                          UI_CARD);
+        y += 15;
+        draw_wrapped_text(14, y, cols,
+                          s_gallery_img_err[0] ? s_gallery_img_err
+                                               : "Unknown error",
+                          UI_TEXT, UI_CARD, content_bottom() - 6);
+    }
+
+    if (touch_available()) {
+        draw_touch_bar(k_gallery_view_btns, 3);
+    } else {
+        draw_footer("L/R:PREV/NEXT B:BACK");
+    }
+    present_screen();
+}
+
+static void draw_library_screen(void)
 {
     int w = (int)s_disp.width;
     draw_background();
@@ -397,7 +842,7 @@ static void draw_menu_screen(void)
         snprintf(counter, sizeof(counter), "%d/%d", s_selected + 1,
                  s_roms->count);
     }
-    draw_header("GBA LIBRARY", counter);
+    draw_header("GAME LIBRARY", counter);
 
     int card_y = UI_LIST_TOP - 2;
     int card_h = content_bottom() - card_y;
@@ -466,9 +911,9 @@ static void draw_menu_screen(void)
     }
 
     if (touch_available()) {
-        draw_touch_bar(k_menu_btns, 5);
+        draw_touch_bar(k_menu_btns, 6);
     } else {
-        draw_footer("UP/DN A:OPEN L:WIFI");
+        draw_footer("UP/DN A:OPEN B:BACK L:WIFI");
     }
     present_screen();
 }
@@ -674,9 +1119,9 @@ static void draw_sd_error_screen(void)
         draw_clipped_text(14, y, cols, "L: WiFi upload", UI_GREEN, UI_CARD);
     }
     if (touch_available()) {
-        draw_touch_bar(k_sd_error_btns, 2);
+        draw_touch_bar(k_sd_error_btns, 3);
     } else {
-        draw_footer("A:RETRY  L:WIFI");
+        draw_footer("A:RETRY L:WIFI B:HOME");
     }
     present_screen();
 }
@@ -862,7 +1307,8 @@ static void draw_portal_screen(const wifi_portal_status_t *st)
 static void draw_current_screen(void)
 {
     switch (s_screen) {
-    case SCREEN_MENU:     draw_menu_screen(); break;
+    case SCREEN_HOME:     draw_home_screen(); break;
+    case SCREEN_LIBRARY:  draw_library_screen(); break;
     case SCREEN_DETAIL:   draw_detail_screen(); break;
     case SCREEN_LAUNCH:   draw_launch_screen(); break;
     case SCREEN_SD_ERROR: draw_sd_error_screen(); break;
@@ -872,7 +1318,10 @@ static void draw_current_screen(void)
         draw_portal_screen(&st);
         break;
     }
-    default:              draw_menu_screen(); break;
+    case SCREEN_SETTINGS: draw_settings_screen(); break;
+    case SCREEN_GALLERY:  draw_gallery_screen(); break;
+    case SCREEN_GALLERY_VIEW: draw_gallery_view_screen(); break;
+    default:              draw_home_screen(); break;
     }
 }
 
@@ -1016,6 +1465,8 @@ static bool enter_portal(void)
         ESP_LOGE(TAG, "WiFi portal start failed");
         return false;
     }
+    s_portal_back = (s_screen == SCREEN_LIBRARY) ? SCREEN_LIBRARY
+                                                 : SCREEN_HOME;
     s_screen = SCREEN_PORTAL;
     wifi_portal_get_status(&s_portal_cache);
     s_portal_cache_valid = true;
@@ -1028,11 +1479,11 @@ static void menu_rescan(void)
 {
     if (sd_card_is_mounted()) {
         refresh_rom_list();
-        s_screen = SCREEN_MENU;
+        s_screen = SCREEN_LIBRARY;
     } else {
         mount_and_scan();
         if (s_roms->count > 0 || s_sd_mounted) {
-            s_screen = SCREEN_MENU;
+            s_screen = SCREEN_LIBRARY;
         } else {
             s_screen = SCREEN_SD_ERROR;
         }
@@ -1050,26 +1501,178 @@ static void portal_exit(void)
     wifi_portal_stop();
     s_portal_cache_valid = false;
     refresh_rom_list();
-    s_screen = SCREEN_MENU;
+    s_screen = s_portal_back == SCREEN_LIBRARY ? SCREEN_LIBRARY
+                                               : SCREEN_HOME;
     draw_current_screen();
+}
+
+static void settings_adjust(int delta)
+{
+    if (s_settings_sel == 0) {
+        audio_adjust_volume(delta);
+    } else if (s_disp.bl >= 0) {
+        brightness_set(s_brightness + delta);
+    }
+    draw_settings_screen();
+}
+
+static void gallery_scan_list(void)
+{
+    if (s_gallery == NULL) {
+        return;
+    }
+    if (screenshot_scan(s_gallery) < 0) {
+        memset(s_gallery, 0, sizeof(*s_gallery));
+    }
+    if (s_gallery->count <= 0) {
+        s_gallery_sel = 0;
+        s_gallery_top = 0;
+    } else {
+        if (s_gallery_sel >= s_gallery->count) {
+            s_gallery_sel = s_gallery->count - 1;
+        }
+        if (s_gallery_sel < 0) {
+            s_gallery_sel = 0;
+        }
+    }
+}
+
+static bool gallery_load_selected(void)
+{
+    s_gallery_img_ok = false;
+    s_gallery_img_w = 0;
+    s_gallery_img_h = 0;
+    s_gallery_img_err[0] = '\0';
+    if (s_gallery == NULL || s_gallery->count <= 0) {
+        snprintf(s_gallery_img_err, sizeof(s_gallery_img_err),
+                 "No screenshots");
+        return false;
+    }
+    if (s_gallery_pixels == NULL) {
+        size_t bytes = (size_t)SCREENSHOT_MAX_WIDTH *
+                       (size_t)SCREENSHOT_MAX_HEIGHT * sizeof(uint16_t);
+        s_gallery_pixels = (uint16_t *)heap_caps_malloc(
+            bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_gallery_pixels == NULL) {
+            s_gallery_pixels = (uint16_t *)heap_caps_malloc(
+                bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+        if (s_gallery_pixels == NULL) {
+            snprintf(s_gallery_img_err, sizeof(s_gallery_img_err),
+                     "No memory for image");
+            return false;
+        }
+    }
+    char err[64] = {0};
+    bool ok = screenshot_load_bmp(
+        s_gallery->items[s_gallery_sel].name, s_gallery_pixels,
+        SCREENSHOT_MAX_WIDTH, SCREENSHOT_MAX_HEIGHT,
+        &s_gallery_img_w, &s_gallery_img_h, err, sizeof(err));
+    if (!ok) {
+        snprintf(s_gallery_img_err, sizeof(s_gallery_img_err), "%s",
+                 err[0] ? err : "Cannot load image");
+        return false;
+    }
+    s_gallery_img_ok = true;
+    return true;
+}
+
+static void open_gallery_view(void)
+{
+    if (s_gallery == NULL || s_gallery->count <= 0) {
+        return;
+    }
+    gallery_load_selected();
+    s_screen = SCREEN_GALLERY_VIEW;
+    draw_gallery_view_screen();
+}
+
+static void gallery_move_view(int dir)
+{
+    if (s_gallery == NULL || s_gallery->count <= 0) {
+        return;
+    }
+    int n = s_gallery->count;
+    s_gallery_sel = (s_gallery_sel + dir + n) % n;
+    gallery_load_selected();
+    draw_gallery_view_screen();
+}
+
+static void open_gallery(void)
+{
+    s_gallery_sel = 0;
+    s_gallery_top = 0;
+    s_gallery_img_ok = false;
+    s_gallery_img_err[0] = '\0';
+    gallery_scan_list();
+    s_screen = SCREEN_GALLERY;
+    draw_gallery_screen();
+}
+
+static void gallery_rescan(void)
+{
+    if (!sd_card_is_mounted()) {
+        mount_and_scan();
+    }
+    gallery_scan_list();
+    draw_gallery_screen();
+}
+
+static void open_home_item(int idx)
+{
+    if (idx < 0 || idx >= HOME_ITEM_COUNT) {
+        return;
+    }
+    if (idx == 0) {
+        s_screen = SCREEN_LIBRARY;
+        draw_library_screen();
+    } else if (idx == 1) {
+        s_screen = SCREEN_SETTINGS;
+        draw_settings_screen();
+    } else {
+        open_gallery();
+    }
 }
 
 static void handle_touch(int x, int y)
 {
     switch (s_screen) {
-    case SCREEN_MENU: {
-        int b = touch_bar_hit(x, y, 5);
+    case SCREEN_HOME: {
+        int b = touch_bar_hit(x, y, 3);
+        if (b == 0) {
+            s_home_sel = (s_home_sel + HOME_ITEM_COUNT - 1) % HOME_ITEM_COUNT;
+            draw_home_screen();
+            return;
+        }
+        if (b == 1) {
+            s_home_sel = (s_home_sel + 1) % HOME_ITEM_COUNT;
+            draw_home_screen();
+            return;
+        }
+        if (b == 2) {
+            open_home_item(s_home_sel);
+            return;
+        }
+        int item = home_item_at(y);
+        if (item >= 0) {
+            s_home_sel = item;
+            open_home_item(item);
+        }
+        break;
+    }
+    case SCREEN_LIBRARY: {
+        int b = touch_bar_hit(x, y, 6);
         if (b == 0) {
             if (s_roms->count > 0) {
                 s_selected = (s_selected + s_roms->count - 1) % s_roms->count;
-                draw_menu_screen();
+                draw_library_screen();
             }
             return;
         }
         if (b == 1) {
             if (s_roms->count > 0) {
                 s_selected = (s_selected + 1) % s_roms->count;
-                draw_menu_screen();
+                draw_library_screen();
             }
             return;
         }
@@ -1081,10 +1684,15 @@ static void handle_touch(int x, int y)
             return;
         }
         if (b == 3) {
-            menu_rescan();
+            s_screen = SCREEN_HOME;
+            draw_home_screen();
             return;
         }
         if (b == 4) {
+            menu_rescan();
+            return;
+        }
+        if (b == 5) {
             enter_portal();
             return;
         }
@@ -1107,16 +1715,16 @@ static void handle_touch(int x, int y)
             return;
         }
         if (b == 1) {
-            s_screen = SCREEN_MENU;
-            draw_menu_screen();
+            s_screen = SCREEN_LIBRARY;
+            draw_library_screen();
             return;
         }
         if (s_roms->count > 0) {
             if (y >= (int)s_disp.height / 2) {
                 launch_selected_rom();
             } else {
-                s_screen = SCREEN_MENU;
-                draw_menu_screen();
+                s_screen = SCREEN_LIBRARY;
+                draw_library_screen();
             }
         }
         break;
@@ -1126,17 +1734,20 @@ static void handle_touch(int x, int y)
         draw_detail_screen();
         break;
     case SCREEN_SD_ERROR: {
-        int b = touch_bar_hit(x, y, 2);
+        int b = touch_bar_hit(x, y, 3);
         if (b == 0) {
             mount_and_scan();
             if (s_roms->count > 0 || s_sd_mounted) {
-                s_screen = SCREEN_MENU;
+                s_screen = SCREEN_LIBRARY;
             } else {
                 s_screen = SCREEN_SD_ERROR;
             }
             draw_current_screen();
         } else if (b == 1) {
             enter_portal();
+        } else if (b == 2) {
+            s_screen = SCREEN_HOME;
+            draw_home_screen();
         }
         break;
     }
@@ -1152,6 +1763,93 @@ static void handle_touch(int x, int y)
         } else if (b == 1) {
             refresh_rom_list();
             s_portal_cache_valid = false;
+        }
+        break;
+    }
+    case SCREEN_SETTINGS: {
+        int b = touch_bar_hit(x, y, 5);
+        if (b == 0) {
+            s_settings_sel = (s_settings_sel + SETTINGS_ROW_COUNT - 1) %
+                             SETTINGS_ROW_COUNT;
+            draw_settings_screen();
+            return;
+        }
+        if (b == 1) {
+            s_settings_sel = (s_settings_sel + 1) % SETTINGS_ROW_COUNT;
+            draw_settings_screen();
+            return;
+        }
+        if (b == 2) {
+            settings_adjust(-BRIGHTNESS_STEP);
+            return;
+        }
+        if (b == 3) {
+            settings_adjust(BRIGHTNESS_STEP);
+            return;
+        }
+        if (b == 4) {
+            s_screen = SCREEN_HOME;
+            draw_home_screen();
+            return;
+        }
+        int row = settings_row_at(y);
+        if (row >= 0) {
+            s_settings_sel = row;
+            draw_settings_screen();
+        }
+        break;
+    }
+    case SCREEN_GALLERY: {
+        int b = touch_bar_hit(x, y, 5);
+        if (b == 0) {
+            if (s_gallery != NULL && s_gallery->count > 0) {
+                s_gallery_sel = (s_gallery_sel + s_gallery->count - 1) %
+                                s_gallery->count;
+                draw_gallery_screen();
+            }
+            return;
+        }
+        if (b == 1) {
+            if (s_gallery != NULL && s_gallery->count > 0) {
+                s_gallery_sel = (s_gallery_sel + 1) % s_gallery->count;
+                draw_gallery_screen();
+            }
+            return;
+        }
+        if (b == 2) {
+            open_gallery_view();
+            return;
+        }
+        if (b == 3) {
+            s_screen = SCREEN_HOME;
+            draw_home_screen();
+            return;
+        }
+        if (b == 4) {
+            gallery_rescan();
+            return;
+        }
+        if (s_gallery != NULL && s_gallery->count > 0 &&
+            y >= UI_LIST_TOP && y < content_bottom()) {
+            int row = (y - UI_LIST_TOP) / menu_row_height();
+            int rows = visible_rows();
+            int idx = s_gallery_top + row;
+            if (row >= 0 && row < rows && idx < s_gallery->count) {
+                s_gallery_sel = idx;
+                open_gallery_view();
+            }
+        }
+        break;
+    }
+    case SCREEN_GALLERY_VIEW: {
+        int b = touch_bar_hit(x, y, 3);
+        if (b == 0) {
+            gallery_move_view(-1);
+        } else if (b == 1) {
+            s_screen = SCREEN_GALLERY;
+            draw_gallery_screen();
+        } else if (b == 2) {
+            gallery_move_view(1);
         }
         break;
     }
@@ -1224,6 +1922,8 @@ void app_main(void)
 {
     s_roms = (rom_list_t *)heap_caps_calloc(1, sizeof(rom_list_t),
                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_gallery = (screenshot_list_t *)heap_caps_calloc(
+        1, sizeof(screenshot_list_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_LOGI(TAG, "==========================================");
     ESP_LOGI(TAG, " ESP32-S3 retro handheld - ROM browser");
     ESP_LOGI(TAG, " display=%s %sx%s ui_scale=%u",
@@ -1243,6 +1943,7 @@ void app_main(void)
     if (nvs_err != ESP_OK) {
         ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(nvs_err));
     }
+    load_brightness();
 
     /* Keep the microSD deselected before the shared SPI clock starts
      * toggling for the display, otherwise the card sees garbage commands
@@ -1278,6 +1979,7 @@ void app_main(void)
                                  PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST,
                                  PIN_LCD_BL, LCD_SPI_HZ, LCD_BGR, LCD_INVERT));
     st7735_set_rotation(&s_disp, LCD_ROTATION);
+    st7735_set_backlight(&s_disp, s_brightness);
 
     buttons_init();
     ESP_LOGI(TAG, "buttons ready: UP=%d DOWN=%d LEFT=%d RIGHT=%d A=%d B=%d SEL=%d START=%d L=%d R=%d",
@@ -1288,16 +1990,9 @@ void app_main(void)
 
     show_splash();
 
-    bool mounted = mount_and_scan();
-    if (mounted || s_roms->count > 0) {
-        s_screen = SCREEN_MENU;
-        draw_current_screen();
-    } else if (enter_portal()) {
-        ESP_LOGI(TAG, "no SD and no flashed ROM: WiFi uploader started");
-    } else {
-        s_screen = SCREEN_SD_ERROR;
-        draw_current_screen();
-    }
+    (void)mount_and_scan();
+    s_screen = SCREEN_HOME;
+    draw_current_screen();
 
     TickType_t last_anim = xTaskGetTickCount();
     while (1) {
@@ -1334,41 +2029,44 @@ void app_main(void)
             interacted = true;
 
             switch (s_screen) {
-            case SCREEN_MENU:
-                if (s_roms->count > 0) {
-                    if (ev == BTN_UP) {
-                        s_selected = (s_selected + s_roms->count - 1) % s_roms->count;
-                        draw_menu_screen();
-                    } else if (ev == BTN_DOWN) {
-                        s_selected = (s_selected + 1) % s_roms->count;
-                        draw_menu_screen();
-                    } else if (ev == BTN_A || ev == BTN_START) {
-                        s_screen = SCREEN_DETAIL;
-                        draw_detail_screen();
-                    }
+            case SCREEN_HOME:
+                if (ev == BTN_UP) {
+                    s_home_sel = (s_home_sel + HOME_ITEM_COUNT - 1) %
+                                 HOME_ITEM_COUNT;
+                    draw_home_screen();
+                } else if (ev == BTN_DOWN) {
+                    s_home_sel = (s_home_sel + 1) % HOME_ITEM_COUNT;
+                    draw_home_screen();
+                } else if (ev == BTN_A || ev == BTN_START) {
+                    open_home_item(s_home_sel);
                 }
-                if (ev == BTN_L) {
+                break;
+
+            case SCREEN_LIBRARY:
+                if (s_roms->count > 0 && ev == BTN_UP) {
+                    s_selected = (s_selected + s_roms->count - 1) % s_roms->count;
+                    draw_library_screen();
+                } else if (s_roms->count > 0 && ev == BTN_DOWN) {
+                    s_selected = (s_selected + 1) % s_roms->count;
+                    draw_library_screen();
+                } else if ((ev == BTN_A || ev == BTN_START) &&
+                           s_roms->count > 0) {
+                    s_screen = SCREEN_DETAIL;
+                    draw_detail_screen();
+                } else if (ev == BTN_B) {
+                    s_screen = SCREEN_HOME;
+                    draw_home_screen();
+                } else if (ev == BTN_SELECT) {
+                    menu_rescan();
+                } else if (ev == BTN_L) {
                     enter_portal();
-                } else if (ev == BTN_SELECT || ev == BTN_B) {
-                    if (sd_card_is_mounted()) {
-                        refresh_rom_list();
-                        s_screen = SCREEN_MENU;
-                    } else {
-                        mount_and_scan();
-                        if (s_roms->count > 0 || s_sd_mounted) {
-                            s_screen = SCREEN_MENU;
-                        } else {
-                            s_screen = SCREEN_SD_ERROR;
-                        }
-                    }
-                    draw_current_screen();
                 }
                 break;
 
             case SCREEN_DETAIL:
                 if (ev == BTN_B) {
-                    s_screen = SCREEN_MENU;
-                    draw_menu_screen();
+                    s_screen = SCREEN_LIBRARY;
+                    draw_library_screen();
                 } else if (ev == BTN_A || ev == BTN_START) {
                     launch_selected_rom();
                 }
@@ -1385,13 +2083,16 @@ void app_main(void)
                 if (ev == BTN_A || ev == BTN_START) {
                     mount_and_scan();
                     if (s_roms->count > 0 || s_sd_mounted) {
-                        s_screen = SCREEN_MENU;
+                        s_screen = SCREEN_LIBRARY;
                     } else {
                         s_screen = SCREEN_SD_ERROR;
                     }
                     draw_current_screen();
                 } else if (ev == BTN_L) {
                     enter_portal();
+                } else if (ev == BTN_B) {
+                    s_screen = SCREEN_HOME;
+                    draw_home_screen();
                 }
                 break;
 
@@ -1402,11 +2103,7 @@ void app_main(void)
                     break;
                 }
                 if (ev == BTN_B || ev == BTN_SELECT) {
-                    wifi_portal_stop();
-                    s_portal_cache_valid = false;
-                    refresh_rom_list();
-                    s_screen = SCREEN_MENU;
-                    draw_current_screen();
+                    portal_exit();
                 } else if (ev == BTN_A || ev == BTN_START) {
                     refresh_rom_list();
                     s_portal_cache_valid = false;
@@ -1414,13 +2111,66 @@ void app_main(void)
                 break;
             }
 
+            case SCREEN_SETTINGS:
+                if (ev == BTN_UP) {
+                    s_settings_sel = (s_settings_sel + SETTINGS_ROW_COUNT - 1) %
+                                     SETTINGS_ROW_COUNT;
+                    draw_settings_screen();
+                } else if (ev == BTN_DOWN) {
+                    s_settings_sel = (s_settings_sel + 1) %
+                                     SETTINGS_ROW_COUNT;
+                    draw_settings_screen();
+                } else if (ev == BTN_LEFT || ev == BTN_L) {
+                    settings_adjust(-BRIGHTNESS_STEP);
+                } else if (ev == BTN_RIGHT || ev == BTN_R) {
+                    settings_adjust(BRIGHTNESS_STEP);
+                } else if (ev == BTN_B || ev == BTN_SELECT) {
+                    s_screen = SCREEN_HOME;
+                    draw_home_screen();
+                }
+                break;
+
+            case SCREEN_GALLERY:
+                if (ev == BTN_UP) {
+                    if (s_gallery != NULL && s_gallery->count > 0) {
+                        s_gallery_sel = (s_gallery_sel + s_gallery->count - 1) %
+                                        s_gallery->count;
+                    }
+                    draw_gallery_screen();
+                } else if (ev == BTN_DOWN) {
+                    if (s_gallery != NULL && s_gallery->count > 0) {
+                        s_gallery_sel = (s_gallery_sel + 1) %
+                                        s_gallery->count;
+                    }
+                    draw_gallery_screen();
+                } else if (ev == BTN_A || ev == BTN_START) {
+                    open_gallery_view();
+                } else if (ev == BTN_SELECT) {
+                    gallery_rescan();
+                } else if (ev == BTN_B) {
+                    s_screen = SCREEN_HOME;
+                    draw_home_screen();
+                }
+                break;
+
+            case SCREEN_GALLERY_VIEW:
+                if (ev == BTN_LEFT || ev == BTN_L) {
+                    gallery_move_view(-1);
+                } else if (ev == BTN_RIGHT || ev == BTN_R) {
+                    gallery_move_view(1);
+                } else if (ev == BTN_B || ev == BTN_SELECT) {
+                    s_screen = SCREEN_GALLERY;
+                    draw_gallery_screen();
+                }
+                break;
+
             default:
                 break;
             }
         }
         if (interacted) {
             last_anim = xTaskGetTickCount();
-        } else if ((s_screen == SCREEN_MENU || s_screen == SCREEN_DETAIL ||
+        } else if ((s_screen == SCREEN_LIBRARY || s_screen == SCREEN_DETAIL ||
                     s_screen == SCREEN_SD_ERROR) &&
                    (xTaskGetTickCount() - last_anim) >=
                        pdMS_TO_TICKS(ANIM_INTERVAL_MS)) {
