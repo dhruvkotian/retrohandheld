@@ -1,5 +1,6 @@
 #include "wifi_portal.h"
 #include "board_pins.h"
+#include "core_package.h"
 #include "rom_pack.h"
 #include "sd_card.h"
 #include "st7735.h"
@@ -75,14 +76,33 @@ static void status_set_message(bool ok, const char *fmt, ...)
     status_unlock();
 }
 
-static bool has_gba_suffix(const char *name)
+static bool has_suffix_ci(const char *name, const char *suffix)
 {
     size_t n = strlen(name);
-    return n > 4 && strcasecmp(name + n - 4, ".gba") == 0;
+    size_t s = strlen(suffix);
+    return n >= s && strcasecmp(name + n - s, suffix) == 0;
 }
 
-/* Percent-decode a query value and reduce it to a safe basename ending .gba. */
-static bool sanitize_rom_name(const char *raw, char *out, size_t out_len)
+static bool has_gba_suffix(const char *name)
+{
+    return has_suffix_ci(name, ".gba");
+}
+
+static bool has_gb_suffix(const char *name)
+{
+    return has_suffix_ci(name, ".gb") || has_suffix_ci(name, ".gbc");
+}
+
+static bool has_rom_suffix(const char *name)
+{
+    return has_gba_suffix(name) || has_gb_suffix(name);
+}
+
+/* Percent-decode a query value into a safe basename.  If the decoded name has
+ * no extension at all, append default_ext (".gba" for ROMs).  Names with an
+ * unsupported extension are rejected. */
+static bool sanitize_file_name(const char *raw, char *out, size_t out_len,
+                               const char *default_ext, bool allow_any_ext)
 {
     if (raw == NULL || raw[0] == '\0' || out_len < 8) {
         return false;
@@ -130,18 +150,43 @@ static bool sanitize_rom_name(const char *raw, char *out, size_t out_len)
     if (ci == 0) {
         return false;
     }
-    if (!has_gba_suffix(clean)) {
-        if (ci + 4 >= sizeof(clean)) {
+    const char *dot = strrchr(clean, '.');
+    bool has_ext = dot != NULL && dot != clean && dot[1] != '\0';
+    if (!has_ext) {
+        if (default_ext == NULL || default_ext[0] == '\0') {
             return false;
         }
-        memcpy(clean + ci, ".gba", 5);
-        ci += 4;
+        size_t dl = strlen(default_ext);
+        if (ci + dl >= sizeof(clean)) {
+            return false;
+        }
+        memcpy(clean + ci, default_ext, dl + 1);
+        ci += dl;
+    } else if (!allow_any_ext && !has_rom_suffix(clean)) {
+        return false;
     }
-    if (ci >= out_len || ci > 110) {
+    if (ci >= out_len || ci > 120) {
         return false;
     }
     memcpy(out, clean, ci + 1);
     return true;
+}
+
+static bool sanitize_rom_name(const char *raw, char *out, size_t out_len)
+{
+    return sanitize_file_name(raw, out, out_len, ".gba", false);
+}
+
+static bool sanitize_pkg_name(const char *raw, char *out, size_t out_len,
+                              bool require_core_suffix)
+{
+    if (!sanitize_file_name(raw, out, out_len, NULL, true)) {
+        return false;
+    }
+    if (require_core_suffix) {
+        return has_suffix_ci(out, ".core.zip");
+    }
+    return has_suffix_ci(out, ".zip");
 }
 
 static void json_escape(const char *in, char *out, size_t out_len)
@@ -213,7 +258,9 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
         return false;
     }
 
-    uint8_t hdr[0xC0];
+    const bool is_gb = has_gb_suffix(name);
+    const size_t hdr_required = is_gb ? 0x150u : 0xC0u;
+    uint8_t hdr[0x150];
     size_t hdr_len = 0;
     bool ok = true;
     bool io_failed = false;
@@ -231,17 +278,36 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
             snprintf(err, err_len, "Connection interrupted during upload");
             break;
         }
-        if (hdr_len < sizeof(hdr)) {
+        if (hdr_len < hdr_required) {
             size_t copy = (size_t)n;
-            if (copy > sizeof(hdr) - hdr_len) {
-                copy = sizeof(hdr) - hdr_len;
+            if (copy > hdr_required - hdr_len) {
+                copy = hdr_required - hdr_len;
             }
             memcpy(hdr + hdr_len, buf, copy);
             hdr_len += copy;
-            if (hdr_len == sizeof(hdr) && hdr[0xB2] != 0x96) {
-                ok = false;
-                snprintf(err, err_len, "Not a valid GBA ROM (bad header)");
-                break;
+            if (hdr_len == hdr_required) {
+                if (!is_gb && hdr[0xB2] != 0x96) {
+                    ok = false;
+                    snprintf(err, err_len,
+                             "Not a valid GBA ROM (bad header)");
+                    break;
+                }
+                if (is_gb) {
+                    static const uint8_t logo[48] = {
+                        0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B,
+                        0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
+                        0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E,
+                        0xDC, 0xCC, 0x6E, 0xE6, 0xDD, 0xDD, 0xD9, 0x99,
+                        0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC,
+                        0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
+                    };
+                    if (memcmp(hdr + 0x104, logo, sizeof(logo)) != 0) {
+                        ok = false;
+                        snprintf(err, err_len,
+                                 "Not a valid Game Boy ROM (bad logo)");
+                        break;
+                    }
+                }
             }
         }
         st7735_bus_lock();
@@ -264,9 +330,10 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
         status_unlock();
     }
 
-    if (ok && hdr_len < sizeof(hdr)) {
+    if (ok && hdr_len < hdr_required) {
         ok = false;
-        snprintf(err, err_len, "ROM too short for GBA header");
+        snprintf(err, err_len, is_gb ? "ROM too short for Game Boy header"
+                                     : "ROM too short for GBA header");
     }
 
     bool closed;
@@ -301,6 +368,11 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
 static bool upload_to_flash(httpd_req_t *req, const char *name,
                             char *err, size_t err_len)
 {
+    if (!has_gba_suffix(name)) {
+        snprintf(err, err_len,
+                 "GB/GBC ROMs need the microSD card (flash is GBA only)");
+        return false;
+    }
     uint8_t *buf = (uint8_t *)heap_caps_malloc(
         UPLOAD_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (buf == NULL) {
@@ -362,88 +434,108 @@ static bool upload_to_flash(httpd_req_t *req, const char *name,
 /* ---- HTTP handlers ------------------------------------------------------ */
 
 static const char s_index_html[] =
-"<!doctype html><html><head><meta charset=utf-8>"
-"<meta name=viewport content=\"width=device-width,initial-scale=1\">"
-"<title>ESP32-S3 GBA ROM Uploader</title><style>"
-"body{font-family:system-ui,sans-serif;background:#10141c;color:#e8eef7;"
-"margin:0;padding:16px;max-width:760px;margin:auto}"
-"h1{font-size:1.35rem;margin:8px 0 14px}"
-"h2{font-size:1.05rem;margin:0 0 10px;color:#8fd3ff}"
-".card{background:#1b2230;border:1px solid #2c374b;border-radius:10px;"
-"padding:14px;margin-bottom:14px}"
-".row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}"
-"input[type=file]{color:#e8eef7;max-width:100%}"
-"button{background:#2f7de1;color:#fff;border:0;border-radius:7px;"
-"padding:9px 14px;font-size:0.95rem;cursor:pointer}"
-"button.del{background:#8a2b35;padding:5px 9px;font-size:0.8rem}"
-"button:disabled{opacity:.5}"
-".bar{height:12px;background:#0c1018;border-radius:6px;overflow:hidden;"
-"margin:8px 0}"
-"#bar{height:100%;width:0;background:#37c978;transition:width .15s}"
-"#msg{min-height:1.2em;color:#ffd166;font-size:.9rem}"
-"ul{list-style:none;padding:0;margin:0}"
-"li{display:flex;justify-content:space-between;align-items:center;"
-"gap:8px;padding:8px 0;border-bottom:1px solid #2a3446}"
-".muted{color:#9aa8bd;font-size:.85rem}"
-"code{background:#0c1018;padding:2px 5px;border-radius:4px}"
-"</style></head><body>"
-"<h1>ESP32-S3 Retro Handheld</h1>"
-"<div class=card id=status>Loading...</div>"
-"<div class=card><h2>Upload .gba ROM</h2>"
-"<div class=muted>Uploads go to the microSD card when mounted, otherwise "
-"they are installed into internal flash. Only one flash game fits.</div>"
-"<div class=row><input type=file id=file accept=.gba multiple>"
-"<button id=go onclick=upload()>Upload</button></div>"
-"<div class=bar><div id=bar></div></div><div id=msg></div></div>"
-"<div class=card><h2>ROMs on microSD</h2><ul id=list></ul></div>"
-"<script>"
-"const $=id=>document.getElementById(id);"
-"function fmt(b){return b>1048576?(b/1048576).toFixed(1)+' MB':"
-"(b/1024).toFixed(0)+' KB'}"
-"async function getj(u){const r=await fetch(u);return r.json()}"
-"async function refresh(){try{"
-"const s=await getj('/api/status');"
-"let h=(s.sta?'<b>Joined WiFi:</b> ':'<b>AP SSID:</b> ')+s.ssid+"
-"(s.sta?'':' &nbsp; <b>Password:</b> '+s.pass);"
-"h+='<br><b>Open:</b> http://'+s.ip+'/';"
-"h+='<br><b>Destination:</b> '+(s.sd?'microSD card ('+fmt(s.free)+' free)':"
-"'internal flash'+(s.flash_name?' (current: '+s.flash_name+')':''));"
-"if(s.uploading){h+='<br><b>Uploading:</b> '+s.filename+' ('+s.pct+'%)';}"
-"else if(s.message){h+='<br><b>Last result:</b> '+s.message;}"
-"$('status').innerHTML=h;"
-"if(!s.sd){$('list').innerHTML='<li class=muted>No SD card mounted</li>';return}"
-"const files=await getj('/api/files');"
-"const ul=$('list');ul.textContent='';"
-"if(!files.length){ul.innerHTML='<li class=muted>No ROMs yet</li>';return}"
-"for(const f of files){const li=document.createElement('li');"
-"const sp=document.createElement('span');sp.textContent=f.name+' ';"
-"const sz=document.createElement('span');sz.className='muted';"
-"sz.textContent=fmt(f.size);sp.appendChild(sz);"
-"const b=document.createElement('button');b.className='del';"
-"b.textContent='Delete';b.onclick=async()=>{if(!confirm('Delete '+f.name+'?'))return;"
-"await fetch('/api/delete?name='+encodeURIComponent(f.name),{method:'POST'});"
-"refresh()};"
-"li.appendChild(sp);li.appendChild(b);ul.appendChild(li);}"
-"}catch(e){$('status').textContent='Portal busy: '+e}}"
-"function uploadOne(f){return new Promise(res=>{"
-"const x=new XMLHttpRequest();"
-"x.open('POST','/upload?name='+encodeURIComponent(f.name));"
-"x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);"
-"$('bar').style.width=p+'%';$('msg').textContent='Uploading '+f.name+' '+p+'%'}};"
-"x.onload=()=>{let r={};try{r=JSON.parse(x.responseText)}catch(e){};"
-"$('msg').textContent=(r.ok?r.message:('Error: '+(r.error||x.statusText)));"
-"res()};"
-"x.onerror=()=>{$('msg').textContent='Network error uploading '+f.name;res()};"
-"x.send(f)})}"
-"async function upload(){const fs=$('file').files;if(!fs.length){"
-"$('msg').textContent='Choose a .gba file first';return}"
-"$('go').disabled=true;"
-"for(const f of fs){$('bar').style.width='0%';await uploadOne(f)}"
-"$('bar').style.width='0%';$('go').disabled=false;refresh()}"
-"refresh();setInterval(()=>{if(!$('go').disabled)return;"
-"getj('/api/status').then(s=>{if(s.uploading)$('msg').textContent="
-"'Uploading '+s.filename+' '+s.pct+'%'}).catch(()=>{})},700);"
-"</script></body></html>";
+"<!doctype html><html><head><meta charset=utf-8>\n"
+"<meta name=viewport content=\"width=device-width,initial-scale=1\">\n"
+"<title>Retro Station OS Portal</title><style>\n"
+"body{font-family:system-ui,sans-serif;background:#10141c;color:#e8eef7;margin:0;padding:16px;max-width:760px;margin:auto}\n"
+"h1{font-size:1.35rem;margin:8px 0 14px}\n"
+"h2{font-size:1.05rem;margin:0 0 10px;color:#8fd3ff}\n"
+".card{background:#1b2230;border:1px solid #2c374b;border-radius:10px;padding:14px;margin-bottom:14px}\n"
+".row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}\n"
+"input[type=file]{color:#e8eef7;max-width:100%}\n"
+"button{background:#2f7de1;color:#fff;border:0;border-radius:7px;padding:9px 14px;font-size:.95rem;cursor:pointer}\n"
+"button.del{background:#8a2b35;padding:5px 9px;font-size:.8rem}\n"
+"button.alt{background:#1f5f8f}\n"
+"button:disabled{opacity:.5}\n"
+".bar{height:12px;background:#0c1018;border-radius:6px;overflow:hidden;margin:8px 0}\n"
+"#bar,#cbar{height:100%;width:0;background:#37c978;transition:width .15s}\n"
+"#msg,#cmsg{min-height:1.2em;color:#ffd166;font-size:.9rem}\n"
+"ul{list-style:none;padding:0;margin:0}\n"
+"li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #2a3446}\n"
+".muted{color:#9aa8bd;font-size:.85rem}\n"
+".badge{font-size:.75rem;background:#24344f;border-radius:4px;padding:1px 5px;margin-left:4px}\n"
+"code{background:#0c1018;padding:2px 5px;border-radius:4px}\n"
+"</style></head><body>\n"
+"<h1>Retro Station OS</h1>\n"
+"<div class=card id=status>Loading...</div>\n"
+"<div class=card><h2>Upload game ROM</h2>\n"
+"<div class=muted>Supports .gba, .gb and .gbc. Uploads go to the microSD card when mounted, otherwise GBA ROMs go to internal flash. Only one flash game fits.</div>\n"
+"<div class=row><input type=file id=file accept=\".gba,.gb,.gbc\" multiple>\n"
+"<button id=go onclick=upload()>Upload ROM</button></div>\n"
+"<div class=bar><div id=bar></div></div><div id=msg></div></div>\n"
+"<div class=card><h2>ROMs on microSD</h2><ul id=list></ul></div>\n"
+"<div class=card><h2>Core packages</h2>\n"
+"<div class=muted>Upload a .core.zip package (manifest.json + core.bin). Packages are validated and installed immediately. The core catalog can also check for updates when the device is joined to WiFi.</div>\n"
+"<div class=row><input type=file id=cfile accept=\".zip,.core.zip\" multiple>\n"
+"<button id=cgo onclick=uploadCores()>Upload core</button>\n"
+"<button class=alt id=upd onclick=checkUpdates()>Check updates</button></div>\n"
+"<div class=bar><div id=cbar></div></div><div id=cmsg></div>\n"
+"<ul id=cores></ul></div>\n"
+"<script>\n"
+"const $=id=>document.getElementById(id);\n"
+"function fmt(b){return b>1048576?(b/1048576).toFixed(1)+' MB':(b/1024).toFixed(0)+' KB'}\n"
+"async function getj(u){const r=await fetch(u);return r.json()}\n"
+"async function refresh(){try{\n"
+"const s=await getj('/api/status');\n"
+"let h=(s.sta?'<b>Joined WiFi:</b> ':'<b>AP SSID:</b> ')+s.ssid+(s.sta?'':' &nbsp; <b>Password:</b> '+s.pass);\n"
+"h+='<br><b>Open:</b> http://'+s.ip+'/';\n"
+"h+='<br><b>Destination:</b> '+(s.sd?'microSD card ('+fmt(s.free)+' free)':'internal flash'+(s.flash_name?' (current: '+s.flash_name+')':''));\n"
+"if(s.uploading){h+='<br><b>Working:</b> '+s.filename+' ('+s.pct+'%)';}\n"
+"else if(s.message){h+='<br><b>Last result:</b> '+s.message;}\n"
+"$('status').innerHTML=h;\n"
+"if(!s.sd){$('list').innerHTML='<li class=muted>No SD card mounted</li>';return}\n"
+"const files=await getj('/api/files');\n"
+"const ul=$('list');ul.textContent='';\n"
+"if(!files.length){ul.innerHTML='<li class=muted>No ROMs yet</li>';return}\n"
+"for(const f of files){const li=document.createElement('li');\n"
+"const sp=document.createElement('span');sp.textContent=f.name+' ';\n"
+"const sz=document.createElement('span');sz.className='muted';sz.textContent=fmt(f.size);sp.appendChild(sz);\n"
+"const b=document.createElement('button');b.className='del';b.textContent='Delete';\n"
+"b.onclick=async()=>{if(!confirm('Delete '+f.name+'?'))return;\n"
+"await fetch('/api/delete?name='+encodeURIComponent(f.name),{method:'POST'});refresh()};\n"
+"li.appendChild(sp);li.appendChild(b);ul.appendChild(li);}}\n"
+"catch(e){$('status').textContent='Portal busy: '+e}}\n"
+"async function refreshCores(){try{\n"
+"const j=await getj('/api/cores');const ul=$('cores');ul.textContent='';\n"
+"if(!j.cores.length){ul.innerHTML='<li class=muted>No cores found</li>';return}\n"
+"for(const c of j.cores){const li=document.createElement('li');\n"
+"const sp=document.createElement('span');\n"
+"sp.textContent=c.name+' '+c.version+' ';\n"
+"const tag=document.createElement('span');tag.className='badge';\n"
+"tag.textContent=c.builtin?'built-in':(c.inbox?(c.valid?'inbox':'invalid'):(c.valid?'installed':'invalid'));sp.appendChild(tag);\n"
+"const meta=document.createElement('div');meta.className='muted';\n"
+"meta.textContent=c.id+' &middot; '+((c.systems||[]).join(', '))+' &middot; '+(c.valid?(c.inbox?'':fmt(c.size)):(c.error||'invalid'));meta.innerHTML=meta.textContent.replace(/&middot;/g,'·');\n"
+"const wrap=document.createElement('div');wrap.appendChild(sp);wrap.appendChild(meta);\n"
+"li.appendChild(wrap);\n"
+"if(!c.builtin){const b=document.createElement('button');b.className='del';b.textContent='Delete';\n"
+"b.onclick=async()=>{if(!confirm('Delete core '+c.name+'?'))return;\n"
+"const q=c.inbox?('inbox='+encodeURIComponent(c.zip_name)):('id='+encodeURIComponent(c.id));\n"
+"await fetch('/api/cores/delete?'+q,{method:'POST'});refreshCores();refresh()};\n"
+"li.appendChild(b);}\n"
+"ul.appendChild(li);}\n"
+"}catch(e){$('cores').innerHTML='<li class=muted>Core list unavailable: '+e+'</li>'}}\n"
+"function uploadOne(f,tag){return new Promise(res=>{\n"
+"const x=new XMLHttpRequest();const bar=$(tag==='rom'?'bar':'cbar');const msg=$(tag==='rom'?'msg':'cmsg');\n"
+"x.open('POST',(tag==='rom'?'/upload?name=':'/api/cores/upload?name=')+encodeURIComponent(f.name));\n"
+"x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);bar.style.width=p+'%';msg.textContent='Uploading '+f.name+' '+p+'%'}};\n"
+"x.onload=()=>{let r={};try{r=JSON.parse(x.responseText)}catch(e){}\n"
+"msg.textContent=(r.ok?r.message:('Error: '+(r.error||x.statusText)));res()};\n"
+"x.onerror=()=>{msg.textContent='Network error uploading '+f.name;res()};x.send(f)})}\n"
+"async function upload(){const fs=$('file').files;if(!fs.length){$('msg').textContent='Choose a ROM file first';return}\n"
+"$('go').disabled=true;for(const f of fs){$('bar').style.width='0%';await uploadOne(f,'rom')}\n"
+"$('bar').style.width='0%';$('go').disabled=false;refresh()}\n"
+"async function uploadCores(){const fs=$('cfile').files;if(!fs.length){$('cmsg').textContent='Choose a .core.zip package first';return}\n"
+"$('cgo').disabled=true;for(const f of fs){$('cbar').style.width='0%';await uploadOne(f,'core')}\n"
+"$('cbar').style.width='0%';$('cgo').disabled=false;refreshCores();refresh()}\n"
+"async function checkUpdates(){$('upd').disabled=true;$('cmsg').textContent='Checking catalog...';\n"
+"try{const r=await fetch('/api/cores/check-updates',{method:'POST'});const j=await r.json();\n"
+"$('cmsg').textContent=j.ok?j.message:('Error: '+(j.error||j.message||'sync failed'));refreshCores()}\n"
+"catch(e){$('cmsg').textContent='Error: '+e}$('upd').disabled=false;refresh()}\n"
+"refresh();refreshCores();\n"
+"setInterval(()=>{getj('/api/status').then(s=>{if(s.uploading){\n"
+"if(s.filename.indexOf('Core')>=0||s.filename.indexOf('.zip')>=0)$('cmsg').textContent=s.filename+' '+s.pct+'%';\n"
+"else $('msg').textContent='Uploading '+s.filename+' '+s.pct+'%';}}).catch(()=>{})},800);\n"
+"</script></body></html>\n";
 
 static esp_err_t root_handler(httpd_req_t *req)
 {
@@ -499,9 +591,9 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", json);
 }
 
-static bool is_gba_file(const char *name)
+static bool is_rom_file(const char *name)
 {
-    return has_gba_suffix(name) && name[0] != '.';
+    return has_rom_suffix(name) && name[0] != '.';
 }
 
 static esp_err_t files_get_handler(httpd_req_t *req)
@@ -522,7 +614,7 @@ static esp_err_t files_get_handler(httpd_req_t *req)
             errno = 0;
             while ((de = readdir(dir)) != NULL) {
                 errno = 0;
-                if (!is_gba_file(de->d_name)) {
+                if (!is_rom_file(de->d_name)) {
                     continue;
                 }
                 char full[320];
@@ -594,16 +686,17 @@ static esp_err_t delete_post_handler(httpd_req_t *req)
 static esp_err_t upload_post_handler(httpd_req_t *req)
 {
     char query[512], raw[200], name[128];
-    if (req->content_len <= 0 || (uint64_t)req->content_len > MAX_UPLOAD_SIZE ||
-        req->content_len < 0xC0) {
-        return send_json(req, "400 Bad Request",
-                         "{\"ok\":false,\"error\":\"Invalid ROM size\"}");
-    }
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
         httpd_query_key_value(query, "name", raw, sizeof(raw)) != ESP_OK ||
         !sanitize_rom_name(raw, name, sizeof(name))) {
         return send_json(req, "400 Bad Request",
                          "{\"ok\":false,\"error\":\"Invalid file name\"}");
+    }
+    int min_len = has_gb_suffix(name) ? 0x150 : 0xC0;
+    if (req->content_len <= 0 || (uint64_t)req->content_len > MAX_UPLOAD_SIZE ||
+        req->content_len < min_len) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Invalid ROM size\"}");
     }
 
     bool sd = sd_card_is_mounted();
@@ -680,12 +773,416 @@ static esp_err_t upload_post_handler(httpd_req_t *req)
     return send_json(req, "500 Internal Server Error", resp);
 }
 
+
+/* ---- Core manager portal API -------------------------------------------- */
+
+static void status_bump_generation(void)
+{
+    status_lock();
+    s_status.generation++;
+    status_unlock();
+}
+
+static bool decode_query_simple(const char *raw, char *out, size_t out_len)
+{
+    if (raw == NULL || out_len == 0) {
+        return false;
+    }
+    size_t o = 0;
+    for (size_t i = 0; raw[i] != '\0'; i++) {
+        char c = raw[i];
+        if (c == '%' && isxdigit((unsigned char)raw[i + 1]) &&
+            isxdigit((unsigned char)raw[i + 2])) {
+            char hex[3] = {raw[i + 1], raw[i + 2], 0};
+            c = (char)strtol(hex, NULL, 16);
+            i += 2;
+        } else if (c == '+') {
+            c = ' ';
+        }
+        if (o + 1 >= out_len) {
+            return false;
+        }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+    return o > 0;
+}
+
+static esp_err_t cores_get_handler(httpd_req_t *req)
+{
+    core_list_t *list = (core_list_t *)heap_caps_calloc(
+        1, sizeof(*list), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (list == NULL) {
+        list = (core_list_t *)heap_caps_calloc(1, sizeof(*list),
+                                               MALLOC_CAP_8BIT);
+    }
+    char *json = (char *)heap_caps_malloc(32768,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (json == NULL) {
+        json = (char *)heap_caps_malloc(32768, MALLOC_CAP_8BIT);
+    }
+    if (list == NULL || json == NULL) {
+        free(list);
+        free(json);
+        return send_json(req, "500 Internal Server Error",
+                         "{\"ok\":false,\"error\":\"Out of memory\"}");
+    }
+    core_store_scan(list);
+    size_t off = 0;
+    const size_t cap = 32768;
+    json[off++] = '{';
+    off += (size_t)snprintf(json + off, cap - off, "\"cores\":[");
+    for (int i = 0; i < list->count && off + 512 < cap; i++) {
+        const core_entry_t *e = &list->items[i];
+        char id[80], name[130], ver[64], desc[260], err[160];
+        json_escape(e->manifest.id, id, sizeof(id));
+        json_escape(e->manifest.name, name, sizeof(name));
+        json_escape(e->manifest.version, ver, sizeof(ver));
+        json_escape(e->manifest.description, desc, sizeof(desc));
+        json_escape(e->error, err, sizeof(err));
+        int n = snprintf(json + off, cap - off,
+                         "%s{\"id\":\"%s\",\"name\":\"%s\","
+                         "\"version\":\"%s\",\"abi\":%lu,"
+                         "\"fps_milli\":%lu,\"description\":\"%s\","
+                         "\"builtin\":%s,\"installed\":%s,\"inbox\":%s,"
+                         "\"valid\":%s,\"error\":\"%s\",\"size\":%lu,"
+                         "\"systems\":[",
+                         i > 0 ? "," : "", id, name, ver,
+                         (unsigned long)e->manifest.abi,
+                         (unsigned long)e->manifest.fps_milli, desc,
+                         e->builtin ? "true" : "false",
+                         e->installed ? "true" : "false",
+                         e->from_inbox ? "true" : "false",
+                         e->valid ? "true" : "false", err,
+                         (unsigned long)e->core_size);
+        if (n < 0 || (size_t)n >= cap - off) {
+            break;
+        }
+        off += (size_t)n;
+        for (int sy = 0; sy < e->manifest.system_count; sy++) {
+            char sys[24];
+            json_escape(e->manifest.systems[sy], sys, sizeof(sys));
+            n = snprintf(json + off, cap - off, "%s\"%s\"",
+                         sy > 0 ? "," : "", sys);
+            if (n < 0 || (size_t)n >= cap - off) break;
+            off += (size_t)n;
+        }
+        n = snprintf(json + off, cap - off, "],\"extensions\":[");
+        if (n < 0 || (size_t)n >= cap - off) break;
+        off += (size_t)n;
+        for (int ex = 0; ex < e->manifest.ext_count; ex++) {
+            char ext[24];
+            json_escape(e->manifest.extensions[ex], ext, sizeof(ext));
+            n = snprintf(json + off, cap - off, "%s\"%s\"",
+                         ex > 0 ? "," : "", ext);
+            if (n < 0 || (size_t)n >= cap - off) break;
+            off += (size_t)n;
+        }
+        n = snprintf(json + off, cap - off, "],\"zip_name\":\"%s\"}",
+                     e->from_inbox ? e->zip_name : "");
+        if (n < 0 || (size_t)n >= cap - off) break;
+        off += (size_t)n;
+    }
+    if (off + 8 >= cap) {
+        off = cap - 8;
+    }
+    snprintf(json + off, cap - off, "]}");
+    free(list);
+    esp_err_t ret = send_json(req, "200 OK", json);
+    free(json);
+    return ret;
+}
+
+static esp_err_t cores_upload_post_handler(httpd_req_t *req)
+{
+    char query[512], raw[200], name[140];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "name", raw, sizeof(raw)) != ESP_OK ||
+        !sanitize_pkg_name(raw, name, sizeof(name), true)) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Invalid .core.zip name\"}");
+    }
+    if (req->content_len <= 64 ||
+        (uint64_t)req->content_len > CORE_ZIP_MAX_BYTES) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Invalid package size\"}");
+    }
+    if (!sd_card_is_mounted()) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"No SD card mounted\"}");
+    }
+    uint64_t total = 0, free_bytes = 0;
+    if (sd_card_info(&total, &free_bytes) == ESP_OK && total > 0 &&
+        (uint64_t)req->content_len + 524288u > free_bytes) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Not enough free space on SD card\"}");
+    }
+
+    status_lock();
+    if (s_status.uploading) {
+        status_unlock();
+        return send_json(req, "409 Conflict",
+                         "{\"ok\":false,\"error\":\"Busy with another upload\"}");
+    }
+    s_status.uploading = true;
+    s_status.sd_present = true;
+    s_status.to_flash = false;
+    s_status.received = 0;
+    s_status.total = (uint32_t)req->content_len;
+    s_status.pct = 0;
+    s_status.last_ok = false;
+    s_status.last_message[0] = '\0';
+    snprintf(s_status.filename, sizeof(s_status.filename), "%.60s", name);
+    status_unlock();
+
+    const char *tmp_path = SD_MOUNT_POINT "/cores/.upload.tmp";
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(
+        UPLOAD_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    char err[96] = "Upload failed";
+    bool ok = false;
+    bool io_failed = false;
+    core_entry_t installed;
+    memset(&installed, 0, sizeof(installed));
+
+    if (buf == NULL) {
+        snprintf(err, sizeof(err), "Out of memory for upload buffer");
+        goto upload_done;
+    }
+    st7735_bus_lock();
+    (void)mkdir(SD_MOUNT_POINT "/cores", 0775);
+    (void)mkdir(SD_MOUNT_POINT "/cores/inbox", 0775);
+    FILE *f = fopen(tmp_path, "wb");
+    st7735_bus_unlock();
+    if (f == NULL) {
+        snprintf(err, sizeof(err), "Cannot create package temp file");
+        io_failed = true;
+        goto upload_done;
+    }
+
+    int remaining = (int)req->content_len;
+    uint32_t received = 0;
+    ok = true;
+    while (remaining > 0 && ok) {
+        int want = remaining > (int)UPLOAD_CHUNK ? (int)UPLOAD_CHUNK
+                                                 : remaining;
+        int n = httpd_req_recv(req, (char *)buf, want);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            ok = false;
+            snprintf(err, sizeof(err),
+                     "Connection interrupted during upload");
+            break;
+        }
+        st7735_bus_lock();
+        size_t put = fwrite(buf, 1, (size_t)n, f);
+        st7735_bus_unlock();
+        if (put != (size_t)n) {
+            ok = false;
+            io_failed = true;
+            snprintf(err, sizeof(err), "SD card write failed");
+            break;
+        }
+        received += (uint32_t)n;
+        remaining -= n;
+        status_lock();
+        s_status.received = received;
+        s_status.pct = req->content_len > 0
+                           ? (int)((uint64_t)received * 100u /
+                                   (uint64_t)req->content_len)
+                           : 0;
+        status_unlock();
+    }
+    st7735_bus_lock();
+    bool closed = (fclose(f) == 0);
+    st7735_bus_unlock();
+    if (ok && !closed) {
+        ok = false;
+        io_failed = true;
+        snprintf(err, sizeof(err), "SD card close failed");
+    }
+    if (ok && received != (uint32_t)req->content_len) {
+        ok = false;
+        snprintf(err, sizeof(err), "Upload incomplete");
+    }
+    if (ok) {
+        status_lock();
+        snprintf(s_status.last_message, sizeof(s_status.last_message),
+                 "Installing package...");
+        status_unlock();
+        if (!core_package_install_zip(tmp_path, &installed, err,
+                                      sizeof(err))) {
+            ok = false;
+        }
+    }
+    st7735_bus_lock();
+    unlink(tmp_path);
+    st7735_bus_unlock();
+
+upload_done:
+    free(buf);
+    if (io_failed) {
+        sd_card_note_io_failure("core upload");
+    }
+    if (!ok && err[0] == '\0') {
+        snprintf(err, sizeof(err), "Core install failed");
+    }
+    status_lock();
+    s_status.uploading = false;
+    s_status.last_ok = ok;
+    if (ok) {
+        s_status.pct = 100;
+        s_status.generation++;
+        snprintf(s_status.last_message, sizeof(s_status.last_message),
+                 "Installed %s %s", installed.manifest.name,
+                 installed.manifest.version);
+    } else {
+        snprintf(s_status.last_message, sizeof(s_status.last_message),
+                 "Core upload failed: %s", err);
+    }
+    status_unlock();
+
+    char resp[512], ename[130], eid[80], ever[64], eerr[180];
+    json_escape(name, ename, sizeof(ename));
+    json_escape(installed.manifest.name, ename, sizeof(ename));
+    json_escape(installed.manifest.id, eid, sizeof(eid));
+    json_escape(installed.manifest.version, ever, sizeof(ever));
+    json_escape(err, eerr, sizeof(eerr));
+    if (ok) {
+        snprintf(resp, sizeof(resp),
+                 "{\"ok\":true,\"message\":\"Installed %s %s\","
+                 "\"id\":\"%s\",\"version\":\"%s\"}",
+                 ename, ever, eid, ever);
+        return send_json(req, "200 OK", resp);
+    }
+    snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}", eerr);
+    return send_json(req, "500 Internal Server Error", resp);
+}
+
+static esp_err_t cores_delete_post_handler(httpd_req_t *req)
+{
+    char query[512], raw[200], buf[160];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Missing parameters\"}");
+    }
+    char err[96] = "";
+    bool ok = false;
+    char what[140] = "";
+    if (httpd_query_key_value(query, "id", raw, sizeof(raw)) == ESP_OK) {
+        if (!decode_query_simple(raw, buf, sizeof(buf)) ||
+            !core_manifest_valid_id(buf)) {
+            return send_json(req, "400 Bad Request",
+                             "{\"ok\":false,\"error\":\"Invalid core id\"}");
+        }
+        snprintf(what, sizeof(what), "%.60s", buf);
+        ok = core_package_uninstall(buf, err, sizeof(err));
+    } else if (httpd_query_key_value(query, "inbox", raw, sizeof(raw)) ==
+               ESP_OK) {
+        if (!sanitize_pkg_name(raw, buf, sizeof(buf), false)) {
+            return send_json(req, "400 Bad Request",
+                             "{\"ok\":false,\"error\":\"Invalid package name\"}");
+        }
+        snprintf(what, sizeof(what), "%.60s", buf);
+        ok = core_package_delete_inbox(buf, err, sizeof(err));
+    } else {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Missing id or inbox\"}");
+    }
+    char resp[420], ewhat[150], eerr[160];
+    json_escape(what, ewhat, sizeof(ewhat));
+    json_escape(err, eerr, sizeof(eerr));
+    if (ok) {
+        status_bump_generation();
+        status_set_message(true, "Removed %s", what);
+        snprintf(resp, sizeof(resp),
+                 "{\"ok\":true,\"message\":\"Removed %s\"}", ewhat);
+        return send_json(req, "200 OK", resp);
+    }
+    snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}", eerr);
+    return send_json(req, "404 Not Found", resp);
+}
+
+static void core_sync_progress_cb(const char *label, int pct, void *ctx)
+{
+    (void)ctx;
+    status_lock();
+    s_status.pct = pct;
+    if (label != NULL) {
+        snprintf(s_status.last_message, sizeof(s_status.last_message),
+                 "%s", label);
+    }
+    status_unlock();
+}
+
+static esp_err_t cores_updates_post_handler(httpd_req_t *req)
+{
+    if (!sd_card_is_mounted()) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"No SD card mounted\"}");
+    }
+    status_lock();
+    if (s_status.uploading) {
+        status_unlock();
+        return send_json(req, "409 Conflict",
+                         "{\"ok\":false,\"error\":\"Portal is busy\"}");
+    }
+    s_status.uploading = true;
+    s_status.to_flash = false;
+    s_status.received = 0;
+    s_status.total = 0;
+    s_status.pct = 0;
+    s_status.last_ok = false;
+    snprintf(s_status.filename, sizeof(s_status.filename), "Core catalog");
+    snprintf(s_status.last_message, sizeof(s_status.last_message),
+             "Checking core catalog...");
+    status_unlock();
+
+    int installed = 0, updated = 0;
+    char err[96] = "";
+    bool ok = core_remote_sync(RETRO_CORE_REGISTRY_URL,
+                               core_sync_progress_cb, NULL,
+                               &installed, &updated, err, sizeof(err));
+
+    char msg[140];
+    if (ok) {
+        if (installed == 0 && updated == 0) {
+            snprintf(msg, sizeof(msg), "Cores up to date");
+        } else {
+            snprintf(msg, sizeof(msg), "Installed %d, updated %d",
+                     installed, updated);
+        }
+    } else {
+        snprintf(msg, sizeof(msg), "Sync failed: %s",
+                 err[0] ? err : "network error");
+    }
+    status_lock();
+    s_status.uploading = false;
+    s_status.last_ok = ok;
+    s_status.pct = ok ? 100 : 0;
+    s_status.generation++;
+    snprintf(s_status.last_message, sizeof(s_status.last_message), "%s", msg);
+    status_unlock();
+
+    char resp[400], emsg[220];
+    json_escape(msg, emsg, sizeof(emsg));
+    snprintf(resp, sizeof(resp),
+             "{\"ok\":%s,\"installed\":%d,\"updated\":%d,\"message\":\"%s\"}",
+             ok ? "true" : "false", installed, updated, emsg);
+    return send_json(req, ok ? "200 OK" : "502 Bad Gateway", resp);
+}
+
 static const httpd_uri_t s_uris[] = {
     { .uri = "/", .method = HTTP_GET, .handler = root_handler },
     { .uri = "/api/status", .method = HTTP_GET, .handler = status_get_handler },
     { .uri = "/api/files", .method = HTTP_GET, .handler = files_get_handler },
     { .uri = "/api/delete", .method = HTTP_POST, .handler = delete_post_handler },
     { .uri = "/upload", .method = HTTP_POST, .handler = upload_post_handler },
+    { .uri = "/api/cores", .method = HTTP_GET, .handler = cores_get_handler },
+    { .uri = "/api/cores/upload", .method = HTTP_POST, .handler = cores_upload_post_handler },
+    { .uri = "/api/cores/delete", .method = HTTP_POST, .handler = cores_delete_post_handler },
+    { .uri = "/api/cores/check-updates", .method = HTTP_POST, .handler = cores_updates_post_handler },
 };
 
 static void wifi_event_handler(void *arg, esp_event_base_t base,
@@ -710,8 +1207,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
 static bool start_httpd(void)
 {
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
-    hcfg.stack_size = 8192;
-    hcfg.max_uri_handlers = 8;
+    hcfg.stack_size = 16384;
+    hcfg.max_uri_handlers = 12;
     hcfg.lru_purge_enable = true;
     hcfg.server_port = 80;
     esp_err_t err = httpd_start(&s_httpd, &hcfg);

@@ -5,11 +5,13 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 
 - Prebuilt firmware for two board profiles
 - Browser web flasher (ESP Web Tools) and one-command `esptool` script
-- Main menu with Game Library, Settings (volume and brightness), and Gallery
+- Main menu with Game Library, Core Manager, Settings (volume and brightness), and Gallery
+- Modular loadable emulator cores: freestanding PIE cores execute from PSRAM through a stable host ABI, with installable `.core.zip` packages from SD or a remote catalog
+- Built-in GBA core plus external Game Boy / Game Boy Color (Peanut-GB) core
 - Screenshot capture from the in-game pause menu to `/screenshots/` on SD
 - ROM browser with menu/detail screens and launch preview
 - Save files, save states, cheats, latched fast-forward, in-game pause menu
-- WiFi ROM uploader with on-screen QR code (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
+- WiFi ROM and core package uploader with on-screen QR code (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
 - No-SD fallback: upload and play a ROM directly from internal flash
 - Optional I2S audio output (MAX98357A, PCM5102A, ES8311) with volume control
 - Backlight PWM brightness control with NVS persistence
@@ -63,15 +65,39 @@ esptool.py --chip esp32s3 write_flash --flash_mode dio --flash_freq 80m --flash_
 
 ### ROMs from microSD
 
-Format a card as FAT32 and place ROMs in `/roms/*.gba`. Saves go to
-`/saves/*.sav`, save states to `/states/`, optional cheat files to
+Format a card as FAT32 and place ROMs in `/roms/` (`.gba`, `.gb`, or `.gbc`).
+GBA ROMs use the built-in core. Game Boy / Game Boy Color ROMs use the
+loadable Peanut-GB core, which runs as a DMG (original Game Boy) emulator:
+`.gbc` carts play in DMG compatibility mode without CGB color/speed modes.
+Saves go to `/saves/` (`<rom>.sav` for GBA, `<rom>.<core_id>.sav` for
+external cores), save states to `/states/`, optional cheat files to
 `/cheats/*.cht`, and screenshots to `/screenshots/*.bmp`.
+
+### Core Manager
+
+Core packages are `.core.zip` archives containing `manifest.json`, `core.bin`,
+and optional `icon.png` / `LICENSE`. The **Core Manager** item on the main menu
+lists built-in cores, installed cores under `/sdcard/cores/<id>/`, and inbox
+packages under `/sdcard/cores/inbox/`:
+
+- **Install** an inbox `.core.zip` from the package detail screen
+- **Delete / uninstall** installed or inbox packages
+- **Sync** with the remote catalog (`registry.json` + `.core.zip` assets) over
+  station WiFi; downloads are verified by SHA-256 and size and installed
+  atomically
+- Toggle the optional on-screen touch gamepad per installed core
+
+The portal at <http://192.168.4.1/> also exposes core package management:
+upload `.core.zip` files to install immediately, list/delete cores, and trigger
+a catalog update check. The prebuilt Peanut-GB package is staged under
+`docs/cores/` and served alongside the web installer.
 
 ### WiFi uploader
 
 The device runs an HTTP upload portal:
 
 - On demand by pressing **L** in **Game Library** (or on the SD mount-error screen)
+- A separate **Core Manager** sync connects in station mode to fetch the core catalog
 
 **SoftAP mode (prebuilt firmware):** join the WiFi network `ESP32-GBA`
 (password `retrohandheld`) and open <http://192.168.4.1/>.
@@ -104,7 +130,7 @@ All buttons are active-low to GND.
 | L | — | — | Open WiFi portal (library) | — | — |
 | R | — | — | — | — | — |
 
-- **Main menu:** Game Library, Settings (Volume and Brightness), and Gallery.
+- **Main menu:** Game Library, Core Manager, Settings (Volume and Brightness), and Gallery.
 - **Settings:** Volume (0–100%) and Brightness (10–100%) adjust in 5% steps;
   both persist in NVS (`espgba/vol`, `espgba/bright`). Brightness drives the
   LCD backlight with PWM when the pin supports it.
@@ -117,8 +143,10 @@ All buttons are active-low to GND.
   the current gameplay frame as `/screenshots/shot_NNNN.bmp`.
   Fast-forward is latched ON/OFF and persists in NVS. Volume is 0-100% in 5%
   steps (default 80%) and also persists in NVS.
-- Touch (4.0" profile) is supported for all menu, settings, gallery, detail,
-  and portal screens; physical buttons remain the primary gameplay controls.
+- Touch (4.0" profile) is supported for all menu, Core Manager, settings,
+  gallery, detail, and portal screens; physical buttons remain the primary
+  gameplay controls. External cores also support an optional touch gamepad
+  (toggle per core in Core Manager).
 
 ### Audio
 
@@ -210,10 +238,14 @@ at `None`; station mode and audio hardware are opt-in at build time.
 
 ```bash
 . /path/to/esp-idf-v5.4.4/export.sh
+./scripts/build_cores.sh
 ./scripts/build_release.sh
 ```
 
-This builds both profiles from clean `sdkconfig.defaults` + `sdkconfig.<profile>`
+`build_cores.sh` compiles the freestanding cores under `core_sdk/cores/*`
+against `core_sdk/core.ld`, packages `docs/cores/<id>.core.zip`, and rewrites
+`docs/cores/registry.json` with SHA-256 and size metadata. `build_release.sh`
+builds both profiles from clean `sdkconfig.defaults` + `sdkconfig.<profile>`
 into `build_release/`, stages binaries, manifests, and SHA-256 checksums in
 `docs/firmware/`, and can be committed directly for GitHub Pages. Bump
 `version.txt` before a release.
@@ -222,14 +254,19 @@ into `build_release/`, stages binaries, manifests, and SHA-256 checksums in
 
 ```
 main/                  firmware sources (emulator glue, display, touch, portal,
-                       SD, flash ROM packer, save states, cheats)
+                       SD, flash ROM packer, save states, cheats, core
+                       package manager and PSRAM core runtime)
 components/gba/        optimized GBA emulator core
+core_sdk/              portable core ABI header, linker script, stubs, and
+                       external cores (Peanut-GB Game Boy core)
+scripts/build_cores.sh     build core packages + registry.json
 scripts/build_release.sh   build both profiles + stage web flasher assets
 scripts/flash.sh           esptool wrapper for prebuilt binaries
 sdkconfig.defaults     base ESP-IDF config (no personal credentials)
 sdkconfig.st7735       ................ board profile
 sdkconfig.st7796s      ................ board profile
-docs/                  GitHub Pages web flasher and firmware assets
+docs/                  GitHub Pages web flasher, firmware assets,
+                       core packages and catalog (docs/cores/)
 ```
 
 Local `sdkconfig`, build directories, and internal working notes are ignored by
@@ -265,6 +302,10 @@ The GBA emulation core is derived from VisualBoyAdvance-M and is distributed
 under GPL-2.0-or-later / GPL-2.1-or-later terms, which are compatible with
 distribution of the combined work under GPL-3.0. No commercial ROMs are
 included; only use ROM dumps you legally own.
+
+The external Game Boy core is based on Peanut-GB by Michael Steil / Adrian
+Brown, distributed under the MIT license (see
+`core_sdk/cores/peanut_gb/LICENSE`).
 
 The web flasher's ghost-creature pixel sprites are original fan art inspired
 by ghost-type Pokémon. Pokémon © Nintendo / Creatures Inc. / GAME FREAK inc.

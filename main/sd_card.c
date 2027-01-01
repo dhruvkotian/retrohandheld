@@ -49,6 +49,20 @@ static int has_suffix_ci(const char *name, const char *suffix)
     return 1;
 }
 
+static bool rom_extension(const char *name, char *ext, size_t ext_len)
+{
+    static const char *const allowed[] = {".gba", ".gbc", ".gb"};
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+        if (has_suffix_ci(name, allowed[i])) {
+            if (ext != NULL && ext_len > 0) {
+                snprintf(ext, ext_len, "%s", allowed[i]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 static int rom_compare(const void *a, const void *b)
 {
     const rom_entry_t *ra = (const rom_entry_t *)a;
@@ -268,7 +282,8 @@ int rom_list_scan(rom_list_t *list)
         if (de->d_name[0] == '.') {
             continue;
         }
-        if (!has_suffix_ci(de->d_name, ".gba")) {
+        char ext[8];
+        if (!rom_extension(de->d_name, ext, sizeof(ext))) {
             continue;
         }
 
@@ -284,6 +299,7 @@ int rom_list_scan(rom_list_t *list)
         if (list->count < MAX_ROMS) {
             rom_entry_t *e = &list->items[list->count++];
             snprintf(e->name, sizeof(e->name), "%s", de->d_name);
+            snprintf(e->ext, sizeof(e->ext), "%s", ext);
             e->size = size;
         }
     }
@@ -300,7 +316,7 @@ int rom_list_scan(rom_list_t *list)
 
     qsort(list->items, (size_t)list->count, sizeof(list->items[0]), rom_compare);
 
-    ESP_LOGI(TAG, "%s: %d .gba file(s) (%d stored), sorted:",
+    ESP_LOGI(TAG, "%s: %d ROM file(s) (%d stored), sorted:",
              dir_path, list->total_gba, list->count);
     for (int i = 0; i < list->count; i++) {
         ESP_LOGI(TAG, "  [%d] %s (%lu bytes)", i,

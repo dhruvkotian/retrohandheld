@@ -13,6 +13,7 @@ extern "C" {
 
 typedef struct {
     char name[128];
+    char ext[8];       /* lowercase extension including dot, e.g. ".gbc" */
     uint32_t size;
     uint8_t from_flash;
 } rom_entry_t;
@@ -53,9 +54,9 @@ void sd_card_note_io_failure(const char *reason);
 // sd_card_note_io_failure() after closing handles if the error persists.
 esp_err_t sd_card_info(uint64_t *total_bytes, uint64_t *free_bytes);
 
-// Scan SD_MOUNT_POINT "/roms" for *.gba files (case-insensitive) and sort
-// them alphabetically.  Returns the number of entries stored (0..MAX_ROMS),
-// or -1 if the directory cannot be opened.
+// Scan SD_MOUNT_POINT "/roms" for *.gba, *.gb and *.gbc files
+// (case-insensitive) and sort them alphabetically. Returns the number of
+// entries stored (0..MAX_ROMS), or -1 if the directory cannot be opened.
 int rom_list_scan(rom_list_t *list);
 
 #ifdef __cplusplus

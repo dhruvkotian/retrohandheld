@@ -109,6 +109,9 @@ PY
     echo "    staged: $out_dir"
 }
 
+# Rebuild loadable cores and the static core catalog alongside firmware.
+"$ROOT/scripts/build_cores.sh"
+
 mkdir -p "$OUT_ROOT"
 build_profile "st7735" 'ESP32-S3 Retro Handheld (1.8" ST7735 160x128)'
 build_profile "st7796s" 'ESP32-S3 Retro Handheld (4.0" ST7796S 480x320 Touch)'

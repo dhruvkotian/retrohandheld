@@ -5,6 +5,8 @@
 #include "audio.h"
 #include "board_pins.h"
 #include "buttons.h"
+#include "core_package.h"
+#include "core_runtime.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_err.h"
@@ -35,6 +37,7 @@ static const char *TAG = "retro";
 static st7735_t s_disp;
 static rom_list_t *s_roms;
 static screenshot_list_t *s_gallery;
+static core_list_t *s_cores;
 static rom_list_t s_roms_fallback;
 static screenshot_list_t s_gallery_fallback;
 static sdmmc_card_t *s_card;
@@ -51,6 +54,8 @@ typedef enum {
     SCREEN_SETTINGS,
     SCREEN_GALLERY,
     SCREEN_GALLERY_VIEW,
+    SCREEN_CORES,
+    SCREEN_CORE_DETAIL,
 } screen_t;
 
 static screen_t s_screen = SCREEN_HOME;
@@ -61,6 +66,10 @@ static int s_selected = 0;
 static int s_top = 0;
 static int s_gallery_sel = 0;
 static int s_gallery_top = 0;
+static int s_core_sel = 0;
+static int s_core_top = 0;
+static core_entry_t s_core_view;
+static char s_core_msg[96];
 static int s_brightness = BRIGHTNESS_MAX;
 static uint16_t *s_gallery_pixels;
 static int s_gallery_img_w;
@@ -113,6 +122,10 @@ static const touch_btn_t k_sd_error_btns[] = {
 };
 static const touch_btn_t k_portal_btns[] = {
     {"EXIT", "B", true}, {"RESCAN", "A", false},
+};
+static const touch_btn_t k_core_btns[] = {
+    {"UP", "UP", false}, {"DOWN", "DN", false}, {"OPEN", "OP", true},
+    {"DELETE", "DEL", false}, {"SYNC", "SY", false}, {"BACK", "BK", false},
 };
 
 #define UI_HEADER_H 18
@@ -408,14 +421,11 @@ static int touch_bar_hit(int x, int y, int count)
 static void rom_display_name(const char *file, char *out, size_t out_len)
 {
     size_t n = strlen(file);
-    if (n > 4) {
-        const char *ext = file + n - 4;
-        if (ext[0] == '.' &&
-            (ext[1] == 'g' || ext[1] == 'G') &&
-            (ext[2] == 'b' || ext[2] == 'B') &&
-            (ext[3] == 'a' || ext[3] == 'A')) {
-            n -= 4;
-        }
+    const char *dot = strrchr(file, '.');
+    if (dot != NULL &&
+        (strcasecmp(dot, ".gba") == 0 || strcasecmp(dot, ".gb") == 0 ||
+         strcasecmp(dot, ".gbc") == 0)) {
+        n = (size_t)(dot - file);
     }
     if (n >= out_len) {
         if (out_len >= 4) {
@@ -472,12 +482,13 @@ static void ensure_selected_visible(void)
 
 /* ---- Main menu / settings / gallery ------------------------------------ */
 
-#define HOME_ITEM_COUNT 3
+#define HOME_ITEM_COUNT 4
+#define HOME_ITEM_GAP 2
 static const char *const k_home_titles[HOME_ITEM_COUNT] = {
-    "GAME LIBRARY", "SETTINGS", "GALLERY",
+    "GAME LIBRARY", "CORE MANAGER", "SETTINGS", "GALLERY",
 };
 static const char *const k_home_subtitles[HOME_ITEM_COUNT] = {
-    "Play GBA ROMs", "Volume & light", "Saved screenshots",
+    "Play GBA/GB", "Cores & catalog", "Volume & light", "Screenshots",
 };
 
 static uint16_t home_accent(int idx)
@@ -485,6 +496,7 @@ static uint16_t home_accent(int idx)
     switch (idx) {
     case 0: return UI_ACCENT;
     case 1: return UI_CYAN;
+    case 2: return UI_YELLOW;
     default: return UI_GREEN;
     }
 }
@@ -493,10 +505,10 @@ static void home_layout(int *card_y, int *item_h)
 {
     int top = UI_LIST_TOP - 2;
     int card_h = content_bottom() - top;
-    int gap = 4;
-    int h = (card_h - 6 - gap * (HOME_ITEM_COUNT - 1)) / HOME_ITEM_COUNT;
-    if (h < 20) {
-        h = 20;
+    int h = (card_h - 5 - HOME_ITEM_GAP * (HOME_ITEM_COUNT - 1)) /
+            HOME_ITEM_COUNT;
+    if (h < 12) {
+        h = 12;
     }
     *card_y = top;
     *item_h = h;
@@ -506,9 +518,9 @@ static int home_item_at(int y)
 {
     int card_y = 0, item_h = 0;
     home_layout(&card_y, &item_h);
-    int start = card_y + 3;
+    int start = card_y + 2;
     for (int i = 0; i < HOME_ITEM_COUNT; i++) {
-        int y0 = start + i * (item_h + 4);
+        int y0 = start + i * (item_h + HOME_ITEM_GAP);
         if (y >= y0 && y < y0 + item_h) {
             return i;
         }
@@ -526,11 +538,11 @@ static void draw_home_screen(void)
     home_layout(&card_y, &item_h);
     draw_card(6, card_y, w - 12, content_bottom() - card_y);
 
-    int start_y = card_y + 3;
+    int start_y = card_y + 2;
     int title_scale = (w >= 200) ? 2 : 1;
     int title_h = 8 * title_scale;
     for (int i = 0; i < HOME_ITEM_COUNT; i++) {
-        int y = start_y + i * (item_h + 4);
+        int y = start_y + i * (item_h + HOME_ITEM_GAP);
         int x = 9;
         int iw = w - 18;
         int rh = item_h;
@@ -545,25 +557,29 @@ static void draw_home_screen(void)
                               90);
         }
         uint16_t accent = home_accent(i);
-        int icon_sz = 14;
-        int ix = x + 8;
+        int icon_sz = (rh >= 20) ? 14 : 12;
+        int ix = x + 7;
         int iy = y + (rh - icon_sz) / 2;
         st7735_fill_rect(&s_disp, ix, iy, icon_sz, icon_sz, accent);
-        st7735_fill_rect(&s_disp, ix + 3, iy + 3, 8, 8,
+        st7735_fill_rect(&s_disp, ix + 3, iy + 3, icon_sz - 6, icon_sz - 6,
                          hi ? UI_SELECT : RGB565(13, 21, 43));
-        st7735_fill_rect(&s_disp, ix + 5, iy + 5, 4, 4,
+        st7735_fill_rect(&s_disp, ix + icon_sz / 2 - 2,
+                         iy + icon_sz / 2 - 2, 4, 4,
                          hi ? UI_CYAN : accent);
 
-        int tx = x + 28;
-        int content_h = title_h + 3 + 8;
+        int tx = x + 25;
+        int content_h = title_h + 2 + 8;
         int ty = y + (rh - content_h) / 2;
+        if (ty < y) {
+            ty = y;
+        }
         ui_draw_text(tx, ty, k_home_titles[i], UI_TEXT,
                      hi ? UI_SELECT : UI_CARD, title_scale);
         int sub_cols = (x + iw - 6 - tx) / 6;
         if (sub_cols < 4) {
             sub_cols = 4;
         }
-        draw_clipped_text(tx, ty + title_h + 3, sub_cols,
+        draw_clipped_text(tx, ty + title_h + 2, sub_cols,
                           k_home_subtitles[i],
                           hi ? UI_TEXT : UI_MUTED,
                           hi ? UI_SELECT : UI_CARD);
@@ -857,10 +873,10 @@ static void draw_library_screen(void)
     }
     if (s_roms->count == 0) {
         int y = card_y + 10;
-        draw_clipped_text(14, y, card_cols, "NO .GBA ROMS FOUND",
+        draw_clipped_text(14, y, card_cols, "NO GAMES FOUND",
                           UI_YELLOW, UI_CARD);
         y += 16;
-        draw_clipped_text(14, y, card_cols, "Copy ROMs to:",
+        draw_clipped_text(14, y, card_cols, "Copy .gba .gb .gbc",
                           UI_MUTED, UI_CARD);
         y += 11;
         draw_clipped_text(14, y, card_cols, "/sdcard/roms/",
@@ -930,6 +946,10 @@ static void draw_detail_screen(void)
     if (s_roms->count > 0) {
         rom = &s_roms->items[s_selected];
     }
+    const core_entry_t *core = NULL;
+    if (rom != NULL && s_cores != NULL) {
+        core = core_store_match_rom(s_cores, rom->name);
+    }
     draw_header("ROM DETAIL", rom != NULL
                                   ? (rom->from_flash ? "FLASH" : "SD")
                                   : NULL);
@@ -943,14 +963,14 @@ static void draw_detail_screen(void)
     }
 
     if (rom == NULL) {
-        draw_clipped_text(14, top + 12, cols, "No ROM selected",
+        draw_clipped_text(14, top + 10, cols, "No ROM selected",
                           UI_RED, UI_CARD);
     } else {
-        int y = top + 8;
+        int y = top + 4;
         draw_clipped_text(14, y, cols, "FILE", UI_MUTED, UI_CARD);
-        y += 11;
+        y += 9;
 
-        char line1[64], line2[64];
+        char line1[72], line2[72];
         size_t n = strlen(rom->name);
         size_t take = n > (size_t)cols ? (size_t)cols : n;
         memcpy(line1, rom->name, take);
@@ -964,15 +984,15 @@ static void draw_detail_screen(void)
             memcpy(line2, rom->name + take, rest);
             line2[rest] = '\0';
         }
-        ui_draw_text( 14, y, line1, UI_TEXT, UI_CARD, 1);
-        y += 10;
+        ui_draw_text(14, y, line1, UI_TEXT, UI_CARD, 1);
+        y += 9;
         if (line2[0]) {
-            ui_draw_text( 14, y, line2, UI_TEXT, UI_CARD, 1);
-            y += 10;
+            ui_draw_text(14, y, line2, UI_TEXT, UI_CARD, 1);
+            y += 9;
         }
-        y += 4;
+        y += 2;
         st7735_fill_rect(&s_disp, 14, y, w - 28, 1, UI_BORDER);
-        y += 6;
+        y += 4;
 
         draw_clipped_text(14, y, 8, "SIZE", UI_MUTED, UI_CARD);
         char size_line[40];
@@ -980,20 +1000,40 @@ static void draw_detail_screen(void)
                  (unsigned long)((rom->size + 1023u) / 1024u));
         int vx = w - 14 - (int)strlen(size_line) * 6;
         if (vx > 64) {
-            ui_draw_text( vx, y, size_line, UI_TEXT, UI_CARD, 1);
+            ui_draw_text(vx, y, size_line, UI_TEXT, UI_CARD, 1);
         }
-        y += 12;
+        y += 10;
 
         draw_clipped_text(14, y, 8, "STORAGE", UI_MUTED, UI_CARD);
-        const char *store = rom->from_flash ? "internal flash" : "microSD";
+        const char *store = rom->from_flash ? "flash" : "microSD";
         uint16_t scolor = rom->from_flash ? UI_YELLOW : UI_GREEN;
         vx = w - 14 - (int)strlen(store) * 6;
         if (vx > 66) {
-            ui_draw_text( vx, y, store, scolor, UI_CARD, 1);
+            ui_draw_text(vx, y, store, scolor, UI_CARD, 1);
         }
-        y += 14;
-        draw_wrapped_text(14, y, cols, "First play packs to flash",
-                          UI_MUTED, UI_CARD, content_bottom() - 6);
+        y += 10;
+
+        if (y + 8 <= content_bottom() - 2) {
+            draw_clipped_text(14, y, 9, "SYSTEM", UI_MUTED, UI_CARD);
+            const char *sys = core_system_for_file(rom->name);
+            vx = w - 14 - (int)strlen(sys) * 6;
+            if (vx > 66) {
+                ui_draw_text(vx, y, sys, UI_CYAN, UI_CARD, 1);
+            }
+            y += 10;
+        }
+        if (y + 8 <= content_bottom() - 2) {
+            char core_line[64];
+            if (core == NULL) {
+                snprintf(core_line, sizeof(core_line), "CORE none");
+                draw_clipped_text(14, y, cols, core_line, UI_RED, UI_CARD);
+            } else {
+                snprintf(core_line, sizeof(core_line), "CORE %.20s",
+                         core->manifest.name);
+                draw_clipped_text(14, y, cols, core_line, UI_GREEN,
+                                  UI_CARD);
+            }
+        }
     }
 
     if (touch_available()) {
@@ -1307,6 +1347,471 @@ static void draw_portal_screen(const wifi_portal_status_t *st)
     present_screen();
 }
 
+/* ---- Core manager ------------------------------------------------------ */
+
+static void refresh_core_list(void)
+{
+    if (s_cores == NULL) {
+        return;
+    }
+    core_store_scan(s_cores);
+    if (s_cores->count <= 0) {
+        s_core_sel = 0;
+        s_core_top = 0;
+    } else {
+        if (s_core_sel >= s_cores->count) {
+            s_core_sel = s_cores->count - 1;
+        }
+        if (s_core_sel < 0) {
+            s_core_sel = 0;
+        }
+    }
+}
+
+static void core_ensure_visible(void)
+{
+    int rows = visible_rows();
+    if (s_core_sel < s_core_top) {
+        s_core_top = s_core_sel;
+    }
+    if (s_core_sel >= s_core_top + rows) {
+        s_core_top = s_core_sel - rows + 1;
+    }
+    if (s_core_top < 0) {
+        s_core_top = 0;
+    }
+}
+
+static bool core_delete_entry(const core_entry_t *e, char *err,
+                              size_t err_len)
+{
+    if (e == NULL) {
+        return false;
+    }
+    if (e->builtin) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "Built-in core");
+        }
+        return false;
+    }
+    if (e->from_inbox) {
+        return core_package_delete_inbox(e->zip_name, err, err_len);
+    }
+    return core_package_uninstall(e->manifest.id, err, err_len);
+}
+
+static void draw_core_toast(int cols)
+{
+    if (s_core_msg[0] == '\0') {
+        return;
+    }
+    int w = (int)s_disp.width;
+    int y = content_bottom() - 13;
+    if (y < UI_LIST_TOP) {
+        y = UI_LIST_TOP;
+    }
+    st7735_blend_rect(&s_disp, 8, y, w - 16, 13, RGB565(20, 34, 62), 245);
+    st7735_fill_rect(&s_disp, 8, y, w - 16, 1, UI_BORDER);
+    if (cols < 6) {
+        cols = 6;
+    }
+    draw_clipped_text(12, y + 3, cols - 1, s_core_msg, UI_YELLOW,
+                      RGB565(20, 34, 62));
+}
+
+static void draw_cores_screen(void)
+{
+    int w = (int)s_disp.width;
+    draw_background();
+
+    int count = s_cores != NULL ? s_cores->count : 0;
+    char counter[24] = "";
+    if (count > 0) {
+        snprintf(counter, sizeof(counter), "%d/%d", s_core_sel + 1, count);
+    }
+    draw_header("CORE MANAGER", counter);
+
+    int card_y = UI_LIST_TOP - 2;
+    int card_h = content_bottom() - card_y;
+    draw_card(6, card_y, w - 12, card_h);
+
+    int card_cols = (w - 28) / 6;
+    if (card_cols < 8) {
+        card_cols = 8;
+    }
+    if (s_cores == NULL) {
+        draw_clipped_text(14, card_y + 10, card_cols, "Out of memory",
+                          UI_RED, UI_CARD);
+    } else if (count == 0) {
+        int y = card_y + 10;
+        draw_clipped_text(14, y, card_cols, "NO CORES FOUND",
+                          UI_YELLOW, UI_CARD);
+        y += 14;
+        draw_clipped_text(14, y, card_cols, "Use SYNC or WiFi upload",
+                          UI_MUTED, UI_CARD);
+    } else {
+        core_ensure_visible();
+        int rows = visible_rows();
+        int row_h = menu_row_height();
+        int label_cols = (w - 23 - 9) / 6;
+        if (label_cols < 8) {
+            label_cols = 8;
+        }
+        if (label_cols > 50) {
+            label_cols = 50;
+        }
+        for (int row = 0; row < rows; row++) {
+            int idx = s_core_top + row;
+            if (idx >= count) {
+                break;
+            }
+            const core_entry_t *e = &s_cores->items[idx];
+            int y = UI_LIST_TOP + row * row_h;
+            int rh = row_h - 2;
+            bool hi = (idx == s_core_sel);
+            uint16_t bg = UI_CARD;
+            if (hi) {
+                st7735_blend_rect(&s_disp, 8, y, w - 16, rh, UI_SELECT, 225);
+                st7735_fill_rect(&s_disp, 8, y, 3, rh, UI_CYAN);
+                st7735_fill_rect(&s_disp, 11, y, w - 19, 1,
+                                 UI_SELECT_EDGE);
+                bg = UI_SELECT;
+            }
+            int iy = y + (rh - 6) / 2;
+            uint16_t icol = hi ? UI_CYAN : UI_ACCENT;
+            if (!e->valid) {
+                icol = UI_RED;
+            } else if (e->from_inbox) {
+                icol = UI_YELLOW;
+            }
+            st7735_fill_rect(&s_disp, 14, iy, 6, 6, icol);
+            st7735_fill_rect(&s_disp, 16, iy + 4, 2, 2, bg);
+
+            char label[80];
+            if (e->builtin) {
+                snprintf(label, sizeof(label), "%s", e->manifest.name);
+            } else if (e->from_inbox) {
+                snprintf(label, sizeof(label), "%.15s [I]", e->manifest.name);
+            } else {
+                snprintf(label, sizeof(label), "%.16s %.7s", e->manifest.name,
+                         e->manifest.version);
+            }
+            uint16_t col = UI_TEXT;
+            if (!e->valid) {
+                col = UI_RED;
+            } else if (e->from_inbox) {
+                col = UI_YELLOW;
+            }
+            int ty = y + (rh - 8) / 2;
+            draw_clipped_text(23, ty, label_cols, label, col, bg);
+        }
+    }
+
+    draw_core_toast(card_cols);
+    if (touch_available()) {
+        draw_touch_bar(k_core_btns, 6);
+    } else {
+        draw_footer("A:OPEN B:BACK SEL:SYNC L:DEL");
+    }
+    present_screen();
+}
+
+static void draw_core_progress_screen(const char *title, const char *label,
+                                      int pct)
+{
+    int w = (int)s_disp.width;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    draw_background();
+    draw_header("CORE MANAGER", NULL);
+    int top = s_disp.height >= 150 ? 36 : 22;
+    int card_h = s_disp.height >= 150 ? 76 : 70;
+    draw_card(6, top, w - 12, card_h);
+    int cols = (w - 28) / 6;
+    if (cols < 8) cols = 8;
+    int y = top + 8;
+    draw_clipped_text(14, y, cols, title != NULL ? title : "CORE",
+                      UI_CYAN, UI_CARD);
+    y += 14;
+    draw_clipped_text(14, y, cols, label != NULL ? label : "Working...",
+                      UI_TEXT, UI_CARD);
+    int bar_x = 14, bar_w = w - 28, bar_h = 10;
+    int bar_y = top + 42;
+    st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, bar_h, UI_TRACK);
+    st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, 1, UI_BORDER);
+    int fill = (bar_w * pct) / 100;
+    if (fill > 0) {
+        st7735_fill_rect(&s_disp, bar_x, bar_y + 1, fill, bar_h - 1,
+                         UI_GREEN);
+    }
+    char pct_buf[8];
+    snprintf(pct_buf, sizeof(pct_buf), "%d%%", pct);
+    ui_draw_text(14, top + 56, pct_buf, UI_GREEN, UI_CARD, 1);
+    draw_footer("PLEASE WAIT");
+    present_screen();
+}
+
+static void draw_core_detail_screen(void)
+{
+    int w = (int)s_disp.width;
+    const core_entry_t *e = &s_core_view;
+    draw_background();
+    const char *status = e->builtin ? "BUILT-IN"
+                                     : (e->from_inbox ? "INBOX"
+                                                      : (e->valid ? "INSTALLED"
+                                                                  : "INVALID"));
+    draw_header("CORE DETAIL", status);
+
+    int top = UI_LIST_TOP - 2;
+    draw_card(6, top, w - 12, content_bottom() - top);
+    int cols = (w - 28) / 6;
+    if (cols < 8) cols = 8;
+
+    int y = top + 5;
+    draw_clipped_text(14, y, cols, e->manifest.name, UI_CYAN, UI_CARD);
+    y += 10;
+    char line[96];
+    if (e->builtin) {
+        snprintf(line, sizeof(line), "version built-in");
+    } else {
+        snprintf(line, sizeof(line), "v%.12s  ABI %lu", e->manifest.version,
+                 (unsigned long)e->manifest.abi);
+    }
+    draw_clipped_text(14, y, cols, line, UI_TEXT, UI_CARD);
+    y += 10;
+    st7735_fill_rect(&s_disp, 14, y, w - 28, 1, UI_BORDER);
+    y += 4;
+
+    if (e->manifest.system_count > 0) {
+        char sys[48] = "";
+        size_t o = 0;
+        for (int i = 0; i < e->manifest.system_count && o + 8 < sizeof(sys);
+             i++) {
+            o += (size_t)snprintf(sys + o, sizeof(sys) - o, "%s%s",
+                                  i > 0 ? "/" : "",
+                                  e->manifest.systems[i]);
+        }
+        snprintf(line, sizeof(line), "SYS %s", sys);
+        draw_clipped_text(14, y, cols, line, UI_MUTED, UI_CARD);
+        y += 9;
+    }
+    if (e->manifest.ext_count > 0) {
+        char exts[56] = "";
+        size_t o = 0;
+        for (int i = 0; i < e->manifest.ext_count && o + 8 < sizeof(exts);
+             i++) {
+            o += (size_t)snprintf(exts + o, sizeof(exts) - o, "%s%s",
+                                  i > 0 ? " " : "",
+                                  e->manifest.extensions[i]);
+        }
+        snprintf(line, sizeof(line), "EXT %s", exts);
+        draw_clipped_text(14, y, cols, line, UI_MUTED, UI_CARD);
+        y += 9;
+    }
+    if (e->installed && !e->builtin && e->valid) {
+        bool on = core_runtime_touch_get(e->manifest.id);
+        snprintf(line, sizeof(line), "Touch pad: %s", on ? "ON" : "OFF");
+        draw_clipped_text(14, y, cols, line,
+                          on ? UI_GREEN : UI_MUTED, UI_CARD);
+        y += 10;
+    }
+    if (!e->valid) {
+        draw_wrapped_text(14, y, cols,
+                          e->error[0] ? e->error : "Invalid core package",
+                          UI_RED, UI_CARD,
+                          content_bottom() - (s_core_msg[0] ? 16 : 4));
+    } else if (e->manifest.description[0] != '\0') {
+        draw_wrapped_text(14, y, cols, e->manifest.description, UI_MUTED,
+                          UI_CARD,
+                          content_bottom() - (s_core_msg[0] ? 16 : 4));
+    }
+
+    draw_core_toast(cols);
+    if (touch_available()) {
+        touch_btn_t btns[3];
+        int count = 1;
+        if (e->builtin) {
+            btns[0].wide = "BACK";
+            btns[0].compact = "BK";
+            btns[0].primary = true;
+            count = 1;
+        } else {
+            const char *wide = "N/A";
+            const char *comp = "--";
+            bool primary = false;
+            if (e->from_inbox && e->valid) {
+                wide = "INSTALL";
+                comp = "INS";
+                primary = true;
+            } else if (e->installed && e->valid) {
+                bool on = core_runtime_touch_get(e->manifest.id);
+                wide = on ? "TOUCH ON" : "TOUCH OFF";
+                comp = on ? "TP+" : "TP-";
+                primary = true;
+            }
+            btns[0].wide = wide;
+            btns[0].compact = comp;
+            btns[0].primary = primary;
+            btns[1].wide = "DELETE";
+            btns[1].compact = "DEL";
+            btns[1].primary = false;
+            btns[2].wide = "BACK";
+            btns[2].compact = "BK";
+            btns[2].primary = false;
+            count = 3;
+        }
+        draw_touch_bar(btns, count);
+    } else {
+        draw_footer("A:ACTION B:BACK SEL:DEL");
+    }
+    present_screen();
+}
+
+static void core_sync_progress_main(const char *label, int pct, void *ctx)
+{
+    (void)ctx;
+    draw_core_progress_screen("SYNCING CORES", label, pct);
+}
+
+static void core_manager_sync(void)
+{
+    s_core_msg[0] = '\0';
+    if (s_cores == NULL) {
+        return;
+    }
+    if (!sd_card_is_mounted()) {
+        snprintf(s_core_msg, sizeof(s_core_msg), "No SD card mounted");
+        draw_cores_screen();
+        return;
+    }
+    draw_core_progress_screen("SYNCING CORES", "Starting WiFi...", 2);
+    if (!wifi_portal_start(true)) {
+        snprintf(s_core_msg, sizeof(s_core_msg), "WiFi start failed");
+        draw_cores_screen();
+        return;
+    }
+    wifi_portal_status_t st;
+    wifi_portal_get_status(&st);
+    if (!st.sta) {
+        wifi_portal_stop();
+        snprintf(s_core_msg, sizeof(s_core_msg),
+                 "Station WiFi required for sync");
+        draw_cores_screen();
+        return;
+    }
+    int installed = 0, updated = 0;
+    char err[96] = "";
+    bool ok = core_remote_sync(RETRO_CORE_REGISTRY_URL,
+                               core_sync_progress_main, NULL,
+                               &installed, &updated, err, sizeof(err));
+    wifi_portal_stop();
+    refresh_core_list();
+    if (ok) {
+        if (installed > 0 || updated > 0) {
+            snprintf(s_core_msg, sizeof(s_core_msg),
+                     "Installed %d updated %d", installed, updated);
+        } else {
+            snprintf(s_core_msg, sizeof(s_core_msg), "Cores up to date");
+        }
+    } else {
+        snprintf(s_core_msg, sizeof(s_core_msg), "Sync: %.70s",
+                 err[0] ? err : "failed");
+    }
+    draw_cores_screen();
+}
+
+static void open_core_detail(int idx)
+{
+    if (s_cores == NULL || idx < 0 || idx >= s_cores->count) {
+        return;
+    }
+    s_core_sel = idx;
+    s_core_view = s_cores->items[idx];
+    s_core_msg[0] = '\0';
+    s_screen = SCREEN_CORE_DETAIL;
+    draw_core_detail_screen();
+}
+
+static void open_core_manager(void)
+{
+    s_core_msg[0] = '\0';
+    refresh_core_list();
+    s_screen = SCREEN_CORES;
+    draw_cores_screen();
+}
+
+static void delete_selected_core(void)
+{
+    if (s_cores == NULL || s_cores->count <= 0) {
+        return;
+    }
+    const core_entry_t *e = &s_cores->items[s_core_sel];
+    char err[96] = "";
+    char name[48];
+    snprintf(name, sizeof(name), "%.40s", e->manifest.name);
+    if (core_delete_entry(e, err, sizeof(err))) {
+        snprintf(s_core_msg, sizeof(s_core_msg), "Removed %.60s", name);
+        refresh_core_list();
+    } else {
+        snprintf(s_core_msg, sizeof(s_core_msg), "%.80s", err);
+    }
+    draw_cores_screen();
+}
+
+static void core_detail_primary_action(void)
+{
+    core_entry_t *e = &s_core_view;
+    if (e->builtin) {
+        s_screen = SCREEN_CORES;
+        draw_cores_screen();
+        return;
+    }
+    if (e->from_inbox && e->valid) {
+        draw_core_progress_screen("INSTALLING CORE", e->manifest.name, 40);
+        core_entry_t installed;
+        char err[96] = "";
+        bool ok = core_package_install_zip(e->zip_path, &installed, err,
+                                           sizeof(err));
+        if (ok) {
+            char zname[128];
+            snprintf(zname, sizeof(zname), "%.120s", e->zip_name);
+            (void)core_package_delete_inbox(zname, NULL, 0);
+            refresh_core_list();
+            s_core_view = installed;
+            snprintf(s_core_msg, sizeof(s_core_msg), "Installed %.60s",
+                     installed.manifest.name);
+        } else {
+            snprintf(s_core_msg, sizeof(s_core_msg), "Fail: %.80s", err);
+        }
+        draw_core_detail_screen();
+    } else if (e->installed && e->valid) {
+        bool on = core_runtime_touch_get(e->manifest.id);
+        core_runtime_touch_set(e->manifest.id, !on);
+        snprintf(s_core_msg, sizeof(s_core_msg), "Touch pad %s",
+                 !on ? "ON" : "OFF");
+        draw_core_detail_screen();
+    } else {
+        snprintf(s_core_msg, sizeof(s_core_msg), "Invalid package");
+        draw_core_detail_screen();
+    }
+}
+
+static void delete_view_core(void)
+{
+    char err[96] = "";
+    char name[48];
+    snprintf(name, sizeof(name), "%.40s", s_core_view.manifest.name);
+    if (core_delete_entry(&s_core_view, err, sizeof(err))) {
+        snprintf(s_core_msg, sizeof(s_core_msg), "Removed %.60s", name);
+        refresh_core_list();
+        s_screen = SCREEN_CORES;
+        draw_cores_screen();
+    } else {
+        snprintf(s_core_msg, sizeof(s_core_msg), "%.80s", err);
+        draw_core_detail_screen();
+    }
+}
+
 static void draw_current_screen(void)
 {
     switch (s_screen) {
@@ -1324,6 +1829,8 @@ static void draw_current_screen(void)
     case SCREEN_SETTINGS: draw_settings_screen(); break;
     case SCREEN_GALLERY:  draw_gallery_screen(); break;
     case SCREEN_GALLERY_VIEW: draw_gallery_view_screen(); break;
+    case SCREEN_CORES:    draw_cores_screen(); break;
+    case SCREEN_CORE_DETAIL: draw_core_detail_screen(); break;
     default:              draw_home_screen(); break;
     }
 }
@@ -1356,6 +1863,7 @@ static void refresh_rom_list(void)
         if (!dup && s_roms->count < MAX_ROMS) {
             rom_entry_t *e = &s_roms->items[s_roms->count++];
             snprintf(e->name, sizeof(e->name), "%s", fname);
+            snprintf(e->ext, sizeof(e->ext), ".gba");
             e->size = fsize;
             e->from_flash = 1;
             ESP_LOGI(TAG, "flash ROM available: %s (%lu bytes)", fname,
@@ -1397,6 +1905,7 @@ static bool mount_and_scan(void)
         }
     }
     refresh_rom_list();
+    refresh_core_list();
     return s_sd_mounted;
 }
 
@@ -1435,12 +1944,49 @@ static void launch_selected_rom(void)
     if (s_roms->count <= 0) {
         return;
     }
+    const rom_entry_t *rom = &s_roms->items[s_selected];
+    if (s_cores == NULL) {
+        refresh_core_list();
+    }
+    const core_entry_t *core = s_cores != NULL
+                                   ? core_store_match_rom(s_cores, rom->name)
+                                   : NULL;
+    bool is_gba = strcasecmp(rom->ext, ".gba") == 0;
+    if (core == NULL && !is_gba) {
+        s_screen = SCREEN_LAUNCH;
+        snprintf(s_launch_err, sizeof(s_launch_err),
+                 "No core installed for %s", core_system_for_file(rom->name));
+        draw_launch_screen();
+        return;
+    }
     s_screen = SCREEN_LAUNCH;
     s_launch_err[0] = '\0';
     draw_progress_screen("Starting...", 0);
     char err[96] = {0};
+    if (core != NULL && !core->builtin) {
+        bool ok = core_runtime_run(&s_disp, core, rom->name,
+                                   launch_progress_cb, NULL,
+                                   err, sizeof(err));
+        if (!ok) {
+            snprintf(s_launch_err, sizeof(s_launch_err), "%s",
+                     err[0] ? err : "Core launch failed");
+            ESP_LOGE(TAG, "core launch failed: %s", s_launch_err);
+            if (!sd_card_is_mounted()) {
+                s_sd_mounted = false;
+                s_sd_err = sd_card_last_error();
+                refresh_rom_list();
+                refresh_core_list();
+            }
+            draw_launch_screen();
+        } else {
+            s_screen = SCREEN_LIBRARY;
+            refresh_rom_list();
+            draw_library_screen();
+        }
+        return;
+    }
     bool started = gba_runner_run(
-        &s_disp, s_roms->items[s_selected].name,
+        &s_disp, rom->name,
         launch_progress_cb, NULL, err, sizeof(err));
     if (!started) {
         snprintf(s_launch_err, sizeof(s_launch_err), "%s",
@@ -1450,6 +1996,7 @@ static void launch_selected_rom(void)
             s_sd_mounted = false;
             s_sd_err = sd_card_last_error();
             refresh_rom_list();
+            refresh_core_list();
         }
         draw_launch_screen();
     }
@@ -1515,6 +2062,7 @@ static void portal_exit(void)
     wifi_portal_stop();
     s_portal_cache_valid = false;
     refresh_rom_list();
+    refresh_core_list();
     s_screen = s_portal_back == SCREEN_LIBRARY ? SCREEN_LIBRARY
                                                : SCREEN_HOME;
     draw_current_screen();
@@ -1652,6 +2200,7 @@ static void handle_sd_loss(void)
     ESP_LOGE(TAG, "SD card lost at runtime: %s (0x%x)",
              esp_err_to_name(s_sd_err), (unsigned)s_sd_err);
     refresh_rom_list();
+    refresh_core_list();
     gallery_scan_list();
     if (s_screen == SCREEN_LIBRARY || s_screen == SCREEN_DETAIL) {
         s_screen = SCREEN_SD_ERROR;
@@ -1661,6 +2210,10 @@ static void handle_sd_loss(void)
     } else if (s_screen == SCREEN_GALLERY_VIEW) {
         s_screen = SCREEN_GALLERY;
         draw_gallery_screen();
+    } else if (s_screen == SCREEN_CORES ||
+               s_screen == SCREEN_CORE_DETAIL) {
+        s_screen = SCREEN_HOME;
+        draw_home_screen();
     }
 }
 
@@ -1673,6 +2226,8 @@ static void open_home_item(int idx)
         s_screen = SCREEN_LIBRARY;
         draw_library_screen();
     } else if (idx == 1) {
+        open_core_manager();
+    } else if (idx == 2) {
         s_screen = SCREEN_SETTINGS;
         draw_settings_screen();
     } else {
@@ -1899,6 +2454,76 @@ static void handle_touch(int x, int y)
         }
         break;
     }
+    case SCREEN_CORES: {
+        int count = s_cores != NULL ? s_cores->count : 0;
+        int b = touch_bar_hit(x, y, 6);
+        if (b == 0) {
+            if (count > 0) {
+                s_core_sel = (s_core_sel + count - 1) % count;
+            }
+            s_core_msg[0] = '\0';
+            draw_cores_screen();
+            return;
+        }
+        if (b == 1) {
+            if (count > 0) {
+                s_core_sel = (s_core_sel + 1) % count;
+            }
+            s_core_msg[0] = '\0';
+            draw_cores_screen();
+            return;
+        }
+        if (b == 2) {
+            if (count > 0) {
+                open_core_detail(s_core_sel);
+            }
+            return;
+        }
+        if (b == 3) {
+            delete_selected_core();
+            return;
+        }
+        if (b == 4) {
+            core_manager_sync();
+            return;
+        }
+        if (b == 5) {
+            s_core_msg[0] = '\0';
+            s_screen = SCREEN_HOME;
+            draw_home_screen();
+            return;
+        }
+        if (count > 0 && y >= UI_LIST_TOP && y < content_bottom()) {
+            int row = (y - UI_LIST_TOP) / menu_row_height();
+            int rows = visible_rows();
+            int idx = s_core_top + row;
+            if (row >= 0 && row < rows && idx < count) {
+                open_core_detail(idx);
+            }
+        }
+        break;
+    }
+    case SCREEN_CORE_DETAIL: {
+        bool interactive = !s_core_view.builtin;
+        int b = touch_bar_hit(x, y, interactive ? 3 : 1);
+        if (b < 0) {
+            break;
+        }
+        if (!interactive) {
+            s_screen = SCREEN_CORES;
+            draw_cores_screen();
+            return;
+        }
+        if (b == 0) {
+            core_detail_primary_action();
+        } else if (b == 1) {
+            delete_view_core();
+        } else if (b == 2) {
+            s_screen = SCREEN_CORES;
+            draw_cores_screen();
+        }
+        break;
+    }
     default:
         break;
     }
@@ -1987,6 +2612,15 @@ void app_main(void)
         ESP_LOGW(TAG, "PSRAM/internal alloc failed; using static gallery list");
         memset(&s_gallery_fallback, 0, sizeof(s_gallery_fallback));
         s_gallery = &s_gallery_fallback;
+    }
+    s_cores = (core_list_t *)heap_caps_calloc(
+        1, sizeof(core_list_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_cores == NULL) {
+        s_cores = (core_list_t *)heap_caps_calloc(
+            1, sizeof(core_list_t), MALLOC_CAP_8BIT);
+    }
+    if (s_cores == NULL) {
+        ESP_LOGW(TAG, "no memory for core list; core manager disabled");
     }
     ESP_LOGI(TAG, "==========================================");
     ESP_LOGI(TAG, " ESP32-S3 retro handheld - ROM browser");
@@ -2255,6 +2889,41 @@ void app_main(void)
                 }
                 break;
 
+            case SCREEN_CORES: {
+                int count = s_cores != NULL ? s_cores->count : 0;
+                if (ev == BTN_UP && count > 0) {
+                    s_core_sel = (s_core_sel + count - 1) % count;
+                    s_core_msg[0] = '\0';
+                    draw_cores_screen();
+                } else if (ev == BTN_DOWN && count > 0) {
+                    s_core_sel = (s_core_sel + 1) % count;
+                    s_core_msg[0] = '\0';
+                    draw_cores_screen();
+                } else if ((ev == BTN_A || ev == BTN_START) && count > 0) {
+                    open_core_detail(s_core_sel);
+                } else if (ev == BTN_B) {
+                    s_core_msg[0] = '\0';
+                    s_screen = SCREEN_HOME;
+                    draw_home_screen();
+                } else if (ev == BTN_SELECT) {
+                    core_manager_sync();
+                } else if (ev == BTN_L) {
+                    delete_selected_core();
+                }
+                break;
+            }
+
+            case SCREEN_CORE_DETAIL:
+                if (ev == BTN_B) {
+                    s_screen = SCREEN_CORES;
+                    draw_cores_screen();
+                } else if (ev == BTN_A || ev == BTN_START) {
+                    core_detail_primary_action();
+                } else if (ev == BTN_SELECT || ev == BTN_L) {
+                    delete_view_core();
+                }
+                break;
+
             default:
                 break;
             }
@@ -2262,7 +2931,8 @@ void app_main(void)
         if (interacted) {
             last_anim = xTaskGetTickCount();
         } else if ((s_screen == SCREEN_LIBRARY || s_screen == SCREEN_DETAIL ||
-                    s_screen == SCREEN_SD_ERROR) &&
+                    s_screen == SCREEN_SD_ERROR ||
+                    s_screen == SCREEN_CORES) &&
                    (xTaskGetTickCount() - last_anim) >=
                        pdMS_TO_TICKS(ANIM_INTERVAL_MS)) {
             last_anim = xTaskGetTickCount();

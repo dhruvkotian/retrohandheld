@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "abi": 1,
+  "id": "peanut-gb",
+  "name": "Peanut-GB",
+  "version": "1.0.0",
+  "description": "Game Boy (DMG) emulator, GBC carts in DMG mode",
+  "fps_milli": 59728,
+  "systems": ["gb", "gbc"],
+  "extensions": [".gb", ".gbc"]
+}
