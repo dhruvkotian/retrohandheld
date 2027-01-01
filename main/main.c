@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "gba_runner.h"
 #include "nvs.h"
@@ -1987,10 +1988,63 @@ static void draw_core_detail_screen(void)
     present_screen();
 }
 
-static void core_sync_progress_main(const char *label, int pct, void *ctx)
+typedef struct {
+    bool done;
+    bool ok;
+    int installed;
+    int updated;
+    char label[64];
+    char err[96];
+    int pct;
+    uint32_t generation;
+} core_sync_state_t;
+
+static core_sync_state_t s_core_sync_state;
+static portMUX_TYPE s_core_sync_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void core_sync_worker_progress(const char *label, int pct, void *ctx)
 {
     (void)ctx;
-    draw_core_progress_screen("SYNCING CORES", label, pct);
+    taskENTER_CRITICAL(&s_core_sync_mux);
+    if (label != NULL) {
+        snprintf(s_core_sync_state.label, sizeof(s_core_sync_state.label),
+                 "%s", label);
+    }
+    s_core_sync_state.pct = pct;
+    s_core_sync_state.generation++;
+    taskEXIT_CRITICAL(&s_core_sync_mux);
+}
+
+static void core_sync_worker(void *arg)
+{
+    (void)arg;
+    int installed = 0;
+    int updated = 0;
+    char err[96] = "";
+    bool ok = wifi_portal_start_sta(true, err, sizeof(err));
+    if (ok) {
+        ok = core_remote_sync(RETRO_CORE_REGISTRY_URL,
+                              core_sync_worker_progress, NULL,
+                              &installed, &updated, err, sizeof(err));
+    }
+    ESP_LOGI(TAG, "core sync %s: worker stack high-water %u bytes",
+             ok ? "ok" : "failed",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    wifi_portal_stop();
+
+    taskENTER_CRITICAL(&s_core_sync_mux);
+    s_core_sync_state.ok = ok;
+    s_core_sync_state.installed = installed;
+    s_core_sync_state.updated = updated;
+    snprintf(s_core_sync_state.err, sizeof(s_core_sync_state.err), "%s",
+             err);
+    if (ok) {
+        s_core_sync_state.pct = 100;
+    }
+    s_core_sync_state.generation++;
+    s_core_sync_state.done = true;
+    taskEXIT_CRITICAL(&s_core_sync_mux);
+    vTaskSuspend(NULL);
 }
 
 static void core_manager_sync(void)
@@ -2006,30 +2060,81 @@ static void core_manager_sync(void)
     }
     if (!wifi_portal_has_sta_config()) {
         snprintf(s_core_msg, sizeof(s_core_msg),
-                 "Set WiFi in portal first");
+                 "Set WiFi in Settings first");
         draw_cores_screen();
         return;
     }
+
+    taskENTER_CRITICAL(&s_core_sync_mux);
+    memset(&s_core_sync_state, 0, sizeof(s_core_sync_state));
+    snprintf(s_core_sync_state.label, sizeof(s_core_sync_state.label),
+             "Starting WiFi...");
+    s_core_sync_state.pct = 2;
+    taskEXIT_CRITICAL(&s_core_sync_mux);
+
     draw_core_progress_screen("SYNCING CORES", "Starting WiFi...", 2);
-    if (!wifi_portal_start(true)) {
-        snprintf(s_core_msg, sizeof(s_core_msg), "WiFi start failed");
+    /* The worker stack must stay in internal RAM: NVS/flash accesses (WiFi
+     * PHY calibration, saved credential lookups) disable the flash cache, and
+     * PSRAM stacks become inaccessible while the cache is off. */
+    TaskHandle_t task = NULL;
+    BaseType_t created = pdFAIL;
+    size_t chosen_stack = 0;
+    static const size_t k_sync_stack_sizes[] = {24576, 20480, 16384};
+    for (size_t i = 0;
+         i < sizeof(k_sync_stack_sizes) / sizeof(k_sync_stack_sizes[0]); i++) {
+        task = NULL;
+        created = xTaskCreateWithCaps(
+            core_sync_worker, "core_sync", k_sync_stack_sizes[i], NULL, 5,
+            &task, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (created == pdPASS && task != NULL) {
+            chosen_stack = k_sync_stack_sizes[i];
+            break;
+        }
+    }
+    if (created != pdPASS || task == NULL) {
+        ESP_LOGE(TAG, "core sync worker alloc failed; internal heap free=%u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
+                                                   MALLOC_CAP_8BIT));
+        snprintf(s_core_msg, sizeof(s_core_msg), "Out of memory");
         draw_cores_screen();
         return;
     }
-    wifi_portal_status_t st;
-    wifi_portal_get_status(&st);
-    if (!st.sta) {
-        wifi_portal_stop();
-        snprintf(s_core_msg, sizeof(s_core_msg), "WiFi join failed");
-        draw_cores_screen();
-        return;
-    }
-    int installed = 0, updated = 0;
+    ESP_LOGI(TAG, "core sync worker started (stack=%u, internal heap=%u)",
+             (unsigned)chosen_stack,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
+                                               MALLOC_CAP_8BIT));
+
+    uint32_t shown_generation = 0;
+    bool done = false;
+    bool ok = false;
+    int installed = 0;
+    int updated = 0;
     char err[96] = "";
-    bool ok = core_remote_sync(RETRO_CORE_REGISTRY_URL,
-                               core_sync_progress_main, NULL,
-                               &installed, &updated, err, sizeof(err));
-    wifi_portal_stop();
+    for (;;) {
+        char label[64];
+        int pct;
+        uint32_t generation;
+        taskENTER_CRITICAL(&s_core_sync_mux);
+        done = s_core_sync_state.done;
+        ok = s_core_sync_state.ok;
+        installed = s_core_sync_state.installed;
+        updated = s_core_sync_state.updated;
+        snprintf(err, sizeof(err), "%s", s_core_sync_state.err);
+        snprintf(label, sizeof(label), "%s", s_core_sync_state.label);
+        pct = s_core_sync_state.pct;
+        generation = s_core_sync_state.generation;
+        taskEXIT_CRITICAL(&s_core_sync_mux);
+        if (done) {
+            break;
+        }
+        if (generation != shown_generation) {
+            shown_generation = generation;
+            draw_core_progress_screen("SYNCING CORES", label, pct);
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    vTaskDeleteWithCaps(task);
+
     refresh_core_list();
     if (ok) {
         if (installed > 0 || updated > 0) {
@@ -2483,6 +2588,22 @@ static void wifi_kbd_activate(int row, int col)
     draw_wifi_screen();
 }
 
+static bool wifi_load_saved_password(const char *ssid)
+{
+    char saved_ssid[33] = "";
+    char saved_pass[65] = "";
+    if (ssid != NULL && ssid[0] != '\0' &&
+        wifi_portal_get_credentials(saved_ssid, sizeof(saved_ssid),
+                                    saved_pass, sizeof(saved_pass), NULL) &&
+        strcmp(saved_ssid, ssid) == 0 && saved_pass[0] != '\0') {
+        snprintf(s_wifi_edit_pass, sizeof(s_wifi_edit_pass), "%s",
+                 saved_pass);
+        return true;
+    }
+    s_wifi_edit_pass[0] = '\0';
+    return false;
+}
+
 static void wifi_kbd_submit(void)
 {
     if (s_wifi_view == WIFI_VIEW_SSID) {
@@ -2492,8 +2613,12 @@ static void wifi_kbd_submit(void)
             return;
         }
         s_wifi_view = WIFI_VIEW_PASS;
-        s_wifi_edit_pass[0] = '\0';
+        bool prefilled = wifi_load_saved_password(s_wifi_edit_ssid);
         wifi_kbd_reset();
+        if (prefilled) {
+            snprintf(s_wifi_msg, sizeof(s_wifi_msg),
+                     "Saved password loaded; tap OK");
+        }
         draw_wifi_screen();
         return;
     }
@@ -2539,8 +2664,12 @@ static void wifi_select_network(int idx)
     s_wifi_sel = idx;
     snprintf(s_wifi_edit_ssid, sizeof(s_wifi_edit_ssid), "%s",
              s_wifi_scan.items[idx].ssid);
-    s_wifi_edit_pass[0] = '\0';
+    bool prefilled = wifi_load_saved_password(s_wifi_edit_ssid);
     wifi_kbd_reset();
+    if (prefilled) {
+        snprintf(s_wifi_msg, sizeof(s_wifi_msg),
+                 "Saved password loaded; tap OK");
+    }
     s_wifi_view = WIFI_VIEW_PASS;
     draw_wifi_screen();
 }
@@ -2548,12 +2677,16 @@ static void wifi_select_network(int idx)
 static void wifi_start_manual(void)
 {
     char saved[33] = "";
-    if (wifi_portal_get_saved(saved, sizeof(saved), NULL)) {
+    char saved_pass[65] = "";
+    if (wifi_portal_get_credentials(saved, sizeof(saved), saved_pass,
+                                    sizeof(saved_pass), NULL)) {
         snprintf(s_wifi_edit_ssid, sizeof(s_wifi_edit_ssid), "%s", saved);
+        snprintf(s_wifi_edit_pass, sizeof(s_wifi_edit_pass), "%s",
+                 saved_pass);
     } else {
         s_wifi_edit_ssid[0] = '\0';
+        s_wifi_edit_pass[0] = '\0';
     }
-    s_wifi_edit_pass[0] = '\0';
     wifi_kbd_reset();
     s_wifi_view = WIFI_VIEW_SSID;
     draw_wifi_screen();

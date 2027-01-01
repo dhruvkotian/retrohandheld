@@ -1039,6 +1039,7 @@ static bool http_get_to_mem(const char *url, size_t max_len,
     esp_http_client_set_header(client, "User-Agent", "retrohandheld");
     esp_err_t herr = esp_http_client_open(client, 0);
     if (herr != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP open failed (%s): %s", esp_err_to_name(herr), url);
         esp_http_client_cleanup(client);
         set_err(err, err_len, "Network connect failed");
         return false;
@@ -1124,7 +1125,9 @@ static bool download_zip(const char *url, const char *expected_sha,
         return false;
     }
     esp_http_client_set_header(client, "User-Agent", "retrohandheld");
-    if (esp_http_client_open(client, 0) != ESP_OK) {
+    esp_err_t herr = esp_http_client_open(client, 0);
+    if (herr != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP open failed (%s): %s", esp_err_to_name(herr), url);
         esp_http_client_cleanup(client);
         set_err(err, err_len, "Network connect failed");
         return false;

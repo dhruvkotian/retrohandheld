@@ -68,8 +68,191 @@ static void ensure_lock(void)
 #define WIFI_NVS_KEY_SSID "ssid"
 #define WIFI_NVS_KEY_PASS "pass"
 
+/* Community/developer builds are often reflashed with merged.bin, which also
+ * overwrites the NVS partition.  Mirror credentials on the SD card (hex encoded
+ * so any SSID/password byte survives intact) and fall back to them when NVS has
+ * no explicit configuration.  FORGET removes the file. */
+#define WIFI_SD_CONFIG SD_MOUNT_POINT "/.retro_wifi"
+#define WIFI_SD_CONFIG_TMP SD_MOUNT_POINT "/.retro_wifi.tmp"
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static bool hex_encode_str(const char *in, char *out, size_t out_len)
+{
+    static const char hex[] = "0123456789abcdef";
+    size_t n = strlen(in);
+    if (out_len < n * 2 + 1) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        out[i * 2] = hex[c >> 4];
+        out[i * 2 + 1] = hex[c & 0x0F];
+    }
+    out[n * 2] = '\0';
+    return true;
+}
+
+static bool hex_decode_str(const char *in, char *out, size_t out_len)
+{
+    size_t n = strlen(in);
+    if ((n & 1u) != 0 || n / 2 >= out_len) {
+        return false;
+    }
+    for (size_t i = 0; i < n / 2; i++) {
+        int hi = hex_nibble(in[i * 2]);
+        int lo = hex_nibble(in[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        out[i] = (char)((hi << 4) | lo);
+    }
+    out[n / 2] = '\0';
+    return true;
+}
+
+static bool load_sd_config(char *ssid, size_t ssid_len, char *pass,
+                           size_t pass_len)
+{
+    if (!sd_card_is_mounted()) {
+        return false;
+    }
+    char buf[512];
+    size_t n = 0;
+    st7735_bus_lock();
+    FILE *f = fopen(WIFI_SD_CONFIG, "rb");
+    if (f != NULL) {
+        n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+    }
+    st7735_bus_unlock();
+    if (f == NULL || n == 0) {
+        return false;
+    }
+    buf[n] = '\0';
+
+    char ssid_hex[160] = "";
+    char pass_hex[160] = "";
+    char *line = buf;
+    while (line != NULL && line[0] != '\0') {
+        char *nl = strchr(line, '\n');
+        if (nl != NULL) {
+            *nl = '\0';
+        }
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' ||
+                           line[len - 1] == ' ')) {
+            line[--len] = '\0';
+        }
+        if (strncmp(line, "ssid=", 5) == 0) {
+            snprintf(ssid_hex, sizeof(ssid_hex), "%s", line + 5);
+        } else if (strncmp(line, "pass=", 5) == 0) {
+            snprintf(pass_hex, sizeof(pass_hex), "%s", line + 5);
+        }
+        line = nl != NULL ? nl + 1 : NULL;
+    }
+    if (ssid_hex[0] == '\0') {
+        return false;
+    }
+    char ssid_dec[33];
+    char pass_dec[65] = "";
+    if (!hex_decode_str(ssid_hex, ssid_dec, sizeof(ssid_dec)) ||
+        ssid_dec[0] == '\0') {
+        return false;
+    }
+    size_t slen = strlen(ssid_dec);
+    if (slen > 32) {
+        return false;
+    }
+    if (pass_hex[0] != '\0') {
+        if (!hex_decode_str(pass_hex, pass_dec, sizeof(pass_dec))) {
+            return false;
+        }
+        size_t plen = strlen(pass_dec);
+        if (plen > 0 && (plen < 8 || plen > 64)) {
+            return false;
+        }
+    }
+    snprintf(ssid, ssid_len, "%s", ssid_dec);
+    if (pass != NULL && pass_len > 0) {
+        snprintf(pass, pass_len, "%s", pass_dec);
+    }
+    return true;
+}
+
+/* Returns true when the SD card is mounted and the config file was updated
+ * (or, for an empty SSID, removed).  Returns true when no SD card is present;
+ * *attempted is set to false in that case. */
+static bool save_sd_config(const char *ssid, const char *pass, bool *attempted)
+{
+    *attempted = false;
+    if (!sd_card_is_mounted()) {
+        return true;
+    }
+    *attempted = true;
+    if (ssid == NULL || ssid[0] == '\0') {
+        st7735_bus_lock();
+        int rc = unlink(WIFI_SD_CONFIG);
+        st7735_bus_unlock();
+        if (rc != 0 && errno != ENOENT) {
+            ESP_LOGW(TAG, "WiFi SD config unlink failed: %d", errno);
+            return false;
+        }
+        return true;
+    }
+    char ssid_hex[160];
+    char pass_hex[160];
+    hex_encode_str(ssid, ssid_hex, sizeof(ssid_hex));
+    hex_encode_str(pass != NULL ? pass : "", pass_hex, sizeof(pass_hex));
+
+    bool ok = false;
+    st7735_bus_lock();
+    FILE *f = fopen(WIFI_SD_CONFIG_TMP, "wb");
+    if (f != NULL) {
+        int w = fprintf(f, "ssid=%s\npass=%s\n", ssid_hex, pass_hex);
+        bool flushed = (fflush(f) == 0) && (ferror(f) == 0);
+        if (fclose(f) != 0) {
+            flushed = false;
+        }
+        if (w > 0 && flushed) {
+            /* Some FAT implementations refuse to rename onto an existing
+             * file, so remove the old mirror first. */
+            (void)unlink(WIFI_SD_CONFIG);
+            if (rename(WIFI_SD_CONFIG_TMP, WIFI_SD_CONFIG) == 0) {
+                ok = true;
+            } else {
+                ESP_LOGW(TAG, "WiFi SD config rename failed: %d", errno);
+                (void)unlink(WIFI_SD_CONFIG_TMP);
+            }
+        } else {
+            ESP_LOGW(TAG, "WiFi SD config write failed: %d", errno);
+            (void)unlink(WIFI_SD_CONFIG_TMP);
+        }
+    } else {
+        ESP_LOGW(TAG, "WiFi SD config open failed: %d", errno);
+    }
+    st7735_bus_unlock();
+    if (!ok) {
+        sd_card_note_io_failure("wifi config save");
+    }
+    return ok;
+}
+
 /* Resolve the station credentials: runtime settings saved in NVS take
- * precedence over the optional build-time Kconfig defaults. */
+ * precedence, then the SD-card mirror (survives firmware reflashes), then the
+ * optional build-time Kconfig defaults. */
 static bool load_sta_config(char *ssid, size_t ssid_len, char *pass,
                             size_t pass_len, bool *from_nvs)
 {
@@ -106,6 +289,19 @@ static bool load_sta_config(char *ssid, size_t ssid_len, char *pass,
         }
         nvs_close(h);
     }
+    if (!have && !explicit_config) {
+        char sd_ssid[33];
+        char sd_pass[65];
+        if (load_sd_config(sd_ssid, sizeof(sd_ssid), sd_pass,
+                           sizeof(sd_pass))) {
+            snprintf(ssid, ssid_len, "%s", sd_ssid);
+            if (pass != NULL && pass_len > 0) {
+                snprintf(pass, pass_len, "%s", sd_pass);
+            }
+            have = true;
+            ESP_LOGI(TAG, "loaded WiFi credentials for '%s' from SD", ssid);
+        }
+    }
     if (!have && !explicit_config && BOARD_WIFI_STA_SSID[0] != '\0') {
         snprintf(ssid, ssid_len, "%s", BOARD_WIFI_STA_SSID);
         if (pass != NULL && pass_len > 0) {
@@ -131,55 +327,81 @@ bool wifi_portal_has_sta_config(void)
 static bool save_sta_config(const char *ssid, const char *pass,
                             char *err, size_t err_len)
 {
-    nvs_handle_t h;
-    esp_err_t e = nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h);
-    if (e != ESP_OK) {
-        snprintf(err, err_len, "NVS open failed");
-        return false;
+    if (err != NULL && err_len > 0) {
+        err[0] = '\0';
     }
-    if (ssid == NULL || ssid[0] == '\0') {
-        /* Store an empty SSID so a build-time Kconfig default does not
-         * silently come back after the user forgets the network. */
-        e = nvs_set_str(h, WIFI_NVS_KEY_SSID, "");
-        if (e == ESP_OK) {
-            (void)nvs_erase_key(h, WIFI_NVS_KEY_PASS);
-            e = nvs_commit(h);
-        }
-    } else {
+    if (ssid != NULL && ssid[0] != '\0') {
         size_t slen = strlen(ssid);
         size_t plen = pass != NULL ? strlen(pass) : 0;
         if (slen > 32) {
-            nvs_close(h);
-            snprintf(err, err_len, "SSID must be 1-32 bytes");
+            if (err != NULL && err_len > 0) {
+                snprintf(err, err_len, "SSID must be 1-32 bytes");
+            }
             return false;
         }
         if (plen > 0 && (plen < 8 || plen > 64)) {
-            nvs_close(h);
-            snprintf(err, err_len, "Password must be 8-64 chars");
+            if (err != NULL && err_len > 0) {
+                snprintf(err, err_len, "Password must be 8-64 chars");
+            }
             return false;
         }
-        e = nvs_set_str(h, WIFI_NVS_KEY_SSID, ssid);
-        if (e == ESP_OK) {
-            if (plen > 0) {
-                e = nvs_set_str(h, WIFI_NVS_KEY_PASS, pass);
-            } else {
-                esp_err_t ee = nvs_erase_key(h, WIFI_NVS_KEY_PASS);
-                if (ee == ESP_ERR_NVS_NOT_FOUND) {
-                    ee = ESP_OK;
+    }
+
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "WiFi NVS open failed: %s", esp_err_to_name(e));
+    } else {
+        if (ssid == NULL || ssid[0] == '\0') {
+            /* Store an empty SSID so a build-time Kconfig default does not
+             * silently come back after the user forgets the network. */
+            e = nvs_set_str(h, WIFI_NVS_KEY_SSID, "");
+            if (e == ESP_OK) {
+                (void)nvs_erase_key(h, WIFI_NVS_KEY_PASS);
+                e = nvs_commit(h);
+            }
+        } else {
+            size_t plen = pass != NULL ? strlen(pass) : 0;
+            e = nvs_set_str(h, WIFI_NVS_KEY_SSID, ssid);
+            if (e == ESP_OK) {
+                if (plen > 0) {
+                    e = nvs_set_str(h, WIFI_NVS_KEY_PASS, pass);
+                } else {
+                    esp_err_t ee = nvs_erase_key(h, WIFI_NVS_KEY_PASS);
+                    if (ee == ESP_ERR_NVS_NOT_FOUND) {
+                        ee = ESP_OK;
+                    }
+                    e = ee;
                 }
-                e = ee;
+            }
+            if (e == ESP_OK) {
+                e = nvs_commit(h);
             }
         }
-        if (e == ESP_OK) {
-            e = nvs_commit(h);
+        nvs_close(h);
+        if (e != ESP_OK) {
+            ESP_LOGW(TAG, "WiFi NVS save failed: %s", esp_err_to_name(e));
         }
     }
-    nvs_close(h);
-    if (e != ESP_OK) {
-        snprintf(err, err_len, "NVS save failed");
-        return false;
+    bool nvs_ok = (e == ESP_OK);
+
+    bool sd_attempted = false;
+    bool sd_ok = save_sd_config(ssid, pass, &sd_attempted);
+    if (sd_attempted) {
+        ESP_LOGI(TAG, "saved WiFi credentials '%s' (nvs=%s sd=%s)",
+                 ssid != NULL ? ssid : "",
+                 nvs_ok ? "ok" : "fail", sd_ok ? "ok" : "fail");
+    } else if (nvs_ok) {
+        ESP_LOGI(TAG, "saved WiFi credentials '%s' (nvs=ok)",
+                 ssid != NULL ? ssid : "");
     }
-    return true;
+    if (nvs_ok || (sd_attempted && sd_ok)) {
+        return true;
+    }
+    if (err != NULL && err_len > 0) {
+        snprintf(err, err_len, "WiFi save failed");
+    }
+    return false;
 }
 
 static void status_set_message(bool ok, const char *fmt, ...)
@@ -1596,6 +1818,55 @@ static bool try_connect_sta(const char *ssid, const char *pass,
     return true;
 }
 
+bool wifi_portal_start_sta(bool sd_present, char *err, size_t err_len)
+{
+    if (err != NULL && err_len > 0) {
+        err[0] = '\0';
+    }
+    ensure_lock();
+    if (s_httpd != NULL) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "Portal is active");
+        }
+        return false;
+    }
+    if (!ensure_wifi_stack()) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "WiFi init failed");
+        }
+        return false;
+    }
+    char ssid[33];
+    char pass[65];
+    if (!load_sta_config(ssid, sizeof(ssid), pass, sizeof(pass), NULL)) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "Set WiFi in Settings first");
+        }
+        return false;
+    }
+    char ip[16];
+    if (!try_connect_sta(ssid, pass, ip, sizeof(ip))) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "WiFi join failed");
+        }
+        return false;
+    }
+
+    status_lock();
+    memset(&s_status, 0, sizeof(s_status));
+    s_status.active = true;
+    s_status.sta = true;
+    s_status.sd_present = sd_present;
+    s_status.last_ok = true;
+    snprintf(s_status.ssid, sizeof(s_status.ssid), "%s", ssid);
+    snprintf(s_status.ip, sizeof(s_status.ip), "%s", ip);
+    snprintf(s_status.last_message, sizeof(s_status.last_message),
+             "Connected for core sync");
+    status_unlock();
+    ESP_LOGI(TAG, "station ready for core sync: SSID=%s ip=%s", ssid, ip);
+    return true;
+}
+
 bool wifi_portal_start(bool sd_present)
 {
     ensure_lock();
@@ -1747,6 +2018,12 @@ bool wifi_portal_get_saved(char *ssid, size_t ssid_len, bool *from_nvs)
 {
     char pass[65];
     return load_sta_config(ssid, ssid_len, pass, sizeof(pass), from_nvs);
+}
+
+bool wifi_portal_get_credentials(char *ssid, size_t ssid_len, char *pass,
+                                 size_t pass_len, bool *from_nvs)
+{
+    return load_sta_config(ssid, ssid_len, pass, pass_len, from_nvs);
 }
 
 bool wifi_portal_forget(char *err, size_t err_len)

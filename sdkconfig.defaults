@@ -31,6 +31,8 @@ CONFIG_ESP32S3_DATA_CACHE_8WAYS=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 
 CONFIG_FREERTOS_HZ=1000
+# Keep the UI/main task small; HTTPS core sync runs in a temporary task with
+# its own internal-RAM stack (see core_manager_sync in main.c).
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
 # Long filenames for ROMs
@@ -71,6 +73,9 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+# Internal RAM is too fragmented for the 16 KB TLS input buffer once display,
+# WiFi, SD and PSRAM are active; allocate mbedTLS buffers from PSRAM instead.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
 # 64 KB MMU pages so loadable cores can be mapped executable from PSRAM
 CONFIG_MMU_PAGE_SIZE_64KB=y

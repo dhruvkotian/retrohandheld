@@ -33,14 +33,20 @@ typedef struct {
  * after wifi_portal_stop(). */
 bool wifi_portal_start(bool sd_present);
 
+/* Join the saved station network without starting the HTTP uploader server.
+ * Used by Core Manager sync so it does not need an uploader task or port 80.
+ * Returns false with a short reason in err when no credentials are saved or
+ * the station join fails. */
+bool wifi_portal_start_sta(bool sd_present, char *err, size_t err_len);
+
 /* Stop the HTTP server and SoftAP (the WiFi stack stays initialised so the
  * portal can be reopened quickly from the menu). */
 void wifi_portal_stop(void);
 
 bool wifi_portal_is_active(void);
 
-/* True when station credentials are available from NVS or the build-time
- * Kconfig defaults (used by Core Manager to explain a sync failure). */
+/* True when station credentials are available from NVS, the SD-card mirror,
+ * or the build-time Kconfig defaults (used by Core Manager). */
 bool wifi_portal_has_sta_config(void);
 
 /* Snapshot the portal state for the on-device status screen. */
@@ -62,8 +68,9 @@ typedef struct {
 /* Scan nearby 2.4 GHz networks (blocking, results sorted by signal). */
 bool wifi_portal_scan(wifi_scan_list_t *out, char *err, size_t err_len);
 
-/* Try to join a network and, on success, persist the credentials to NVS.
- * On failure the saved configuration is left untouched. */
+/* Try to join a network and, on success, persist the credentials to NVS and
+ * (when mounted) the SD-card mirror. On failure the saved configuration is
+ * left untouched. */
 bool wifi_portal_connect_save(const char *ssid, const char *pass,
                               char *ip_out, size_t ip_len, char *err,
                               size_t err_len);
@@ -71,7 +78,13 @@ bool wifi_portal_connect_save(const char *ssid, const char *pass,
 /* Read the currently saved station SSID. */
 bool wifi_portal_get_saved(char *ssid, size_t ssid_len, bool *from_nvs);
 
-/* Clear the saved station credentials (including overriding build defaults). */
+/* Read the saved station SSID and password (NVS, SD mirror, or build default).
+ * Either output buffer may be NULL when the caller does not need it. */
+bool wifi_portal_get_credentials(char *ssid, size_t ssid_len, char *pass,
+                                 size_t pass_len, bool *from_nvs);
+
+/* Clear the saved station credentials (including the SD mirror and overriding
+ * build defaults). */
 bool wifi_portal_forget(char *err, size_t err_len);
 
 #ifdef __cplusplus
