@@ -141,7 +141,7 @@ touch wiring, plus pin defaults and remapping notes.
 > 80 MHz before overhead), so the 4.0" profile is best suited to lighter games
 > or partial-update work, not full-speed 60 fps. The animated menus redraw
 > and flush only the wave band, and the PSRAM framebuffer is streamed through
-> double-buffered internal DMA staging. The 160×128 profile uses a direct
+> an internal DMA bounce buffer. The 160×128 profile uses a direct
 > scanline path and reaches ~60 fps.
 
 ## Build from source

@@ -96,6 +96,15 @@ static inline void cs_high(st7735_t *d) { gpio_set_level(d->cs, 1); }
 static inline void dc_cmd(st7735_t *d)  { gpio_set_level(d->dc, 0); }
 static inline void dc_data(st7735_t *d) { gpio_set_level(d->dc, 1); }
 
+static int bl_on_level(void)
+{
+#if defined(CONFIG_BOARD_LCD_BL_ACTIVE_HIGH) && CONFIG_BOARD_LCD_BL_ACTIVE_HIGH
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 // Small transfers (commands/arguments, <=4 bytes per transaction).
 // Uses SPI_TRANS_USE_TXDATA so stack buffers are safe with DMA enabled.
 static void spi_tx_short(st7735_t *d, const uint8_t *data, size_t len)
@@ -330,14 +339,10 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
     ESP_ERROR_CHECK(gpio_config(&io));
 
     if (bl >= 0) {
-        bool active_high = true;
-#ifdef CONFIG_BOARD_LCD_BL_ACTIVE_HIGH
-        active_high = (CONFIG_BOARD_LCD_BL_ACTIVE_HIGH != 0);
-#endif
         /* Use full drive strength: some 4-inch modules have a transistor or
          * LED load on BL_EN, and the default drive can sag on long jumpers. */
         (void)gpio_set_drive_capability((gpio_num_t)bl, GPIO_DRIVE_CAP_3);
-        gpio_set_level(bl, active_high ? 1 : 0);
+        gpio_set_level(bl, bl_on_level());
     }
 
     cs_high(d);
@@ -381,11 +386,7 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
     /* Re-assert the backlight after panel reset/init so a module that needs
      * the enable line stable after power-up always lights. */
     if (bl >= 0) {
-        bool active_high = true;
-#ifdef CONFIG_BOARD_LCD_BL_ACTIVE_HIGH
-        active_high = (CONFIG_BOARD_LCD_BL_ACTIVE_HIGH != 0);
-#endif
-        gpio_set_level(bl, active_high ? 1 : 0);
+        gpio_set_level(bl, bl_on_level());
     }
 
     ESP_LOGI(TAG, "%s initialised: panel %ux%u (logical %ux%u x%u), spi %u Hz, bgr=%d inv=%d fb=%s, bl=%d",
