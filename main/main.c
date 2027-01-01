@@ -2021,16 +2021,12 @@ static void core_sync_worker(void *arg)
     int installed = 0;
     int updated = 0;
     char err[96] = "";
-    bool ok = wifi_portal_start_sta(true, err, sizeof(err));
-    if (ok) {
-        ok = core_remote_sync(RETRO_CORE_REGISTRY_URL,
-                              core_sync_worker_progress, NULL,
-                              &installed, &updated, err, sizeof(err));
-    }
+    bool ok = core_remote_sync(RETRO_CORE_REGISTRY_URL,
+                               core_sync_worker_progress, NULL,
+                               &installed, &updated, err, sizeof(err));
     ESP_LOGI(TAG, "core sync %s: worker stack high-water %u bytes",
              ok ? "ok" : "failed",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
-    wifi_portal_stop();
 
     taskENTER_CRITICAL(&s_core_sync_mux);
     s_core_sync_state.ok = ok;
@@ -2073,34 +2069,51 @@ static void core_manager_sync(void)
     taskEXIT_CRITICAL(&s_core_sync_mux);
 
     draw_core_progress_screen("SYNCING CORES", "Starting WiFi...", 2);
-    /* The worker stack must stay in internal RAM: NVS/flash accesses (WiFi
-     * PHY calibration, saved credential lookups) disable the flash cache, and
-     * PSRAM stacks become inaccessible while the cache is off. */
+    /* Bring WiFi up on the main task before allocating the sync worker.
+     * esp_wifi_init needs a sizeable chunk of internal RAM; initialising it
+     * after reserving a large internal worker stack can fail with ESP_ERR_NO_MEM
+     * ("WiFi init failed").  The main task's 8 KB stack is already enough for
+     * init/join (only the HTTPS transfer needs the larger worker stack). */
+    char wifi_err[64] = "";
+    if (!wifi_portal_start_sta(sd_card_is_mounted(), wifi_err,
+                               sizeof(wifi_err))) {
+        snprintf(s_core_msg, sizeof(s_core_msg), "WiFi: %.60s",
+                 wifi_err[0] ? wifi_err : "start failed");
+        draw_cores_screen();
+        return;
+    }
+    /* WiFi is already up and initialised, so the worker only performs HTTP/TLS
+     * and SD-card file I/O; it must never touch NVS or the SPI flash (flash
+     * cache-off operations cannot access a PSRAM stack).  Keeping the stack in
+     * PSRAM preserves the ~20 KB of internal RAM that TLS/AES still need. */
     TaskHandle_t task = NULL;
     BaseType_t created = pdFAIL;
     size_t chosen_stack = 0;
-    static const size_t k_sync_stack_sizes[] = {24576, 20480, 16384};
+    static const size_t k_sync_stack_sizes[] = {32768, 24576};
     for (size_t i = 0;
          i < sizeof(k_sync_stack_sizes) / sizeof(k_sync_stack_sizes[0]); i++) {
         task = NULL;
         created = xTaskCreateWithCaps(
             core_sync_worker, "core_sync", k_sync_stack_sizes[i], NULL, 5,
-            &task, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            &task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (created == pdPASS && task != NULL) {
             chosen_stack = k_sync_stack_sizes[i];
             break;
         }
     }
     if (created != pdPASS || task == NULL) {
-        ESP_LOGE(TAG, "core sync worker alloc failed; internal heap free=%u",
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
+        ESP_LOGE(TAG, "core sync worker alloc failed; PSRAM free=%u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM |
                                                    MALLOC_CAP_8BIT));
+        wifi_portal_stop();
         snprintf(s_core_msg, sizeof(s_core_msg), "Out of memory");
         draw_cores_screen();
         return;
     }
-    ESP_LOGI(TAG, "core sync worker started (stack=%u, internal heap=%u)",
+    ESP_LOGI(TAG, "core sync worker started (stack=%u, PSRAM=%u, internal=%u)",
              (unsigned)chosen_stack,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM |
+                                               MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL |
                                                MALLOC_CAP_8BIT));
 
@@ -2134,6 +2147,7 @@ static void core_manager_sync(void)
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     vTaskDeleteWithCaps(task);
+    wifi_portal_stop();
 
     refresh_core_list();
     if (ok) {
@@ -3441,7 +3455,6 @@ void app_main(void)
     (void)mount_and_scan();
     s_screen = SCREEN_HOME;
     draw_current_screen();
-
     TickType_t last_anim = xTaskGetTickCount();
     TickType_t last_sd_check = xTaskGetTickCount();
     while (1) {
