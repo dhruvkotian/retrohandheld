@@ -11,6 +11,7 @@
 #include "esp_partition.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "sd_card.h"
 #include "esp_mmu_map.h"
 #include "esp32s3/rom/cache.h"
 #include "soc/ext_mem_defs.h"
@@ -314,12 +315,14 @@ bool rom_pack_prepare(const char *rom_name, rom_progress_cb_t cb, void *ctx,
             return true;
         }
         set_err(err, err_len, "Cannot open ROM on SD card");
+        sd_card_note_io_failure("ROM open");
         return false;
     }
 
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
         set_err(err, err_len, "SD seek failed");
+        sd_card_note_io_failure("ROM seek");
         return false;
     }
     long fsz = ftell(f);
@@ -332,13 +335,19 @@ bool rom_pack_prepare(const char *rom_name, rom_progress_cb_t cb, void *ctx,
     if (fseek(f, 0, SEEK_SET) != 0) {
         fclose(f);
         set_err(err, err_len, "SD seek failed");
+        sd_card_note_io_failure("ROM seek");
         return false;
     }
 
     uint8_t hdr[0xC0];
     if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
+        bool read_failed = ferror(f) != 0;
         fclose(f);
-        set_err(err, err_len, "ROM too short for GBA header");
+        set_err(err, err_len, read_failed ? "SD read error"
+                                           : "ROM too short for GBA header");
+        if (read_failed) {
+            sd_card_note_io_failure("ROM read");
+        }
         return false;
     }
     if (hdr[0xB2] != 0x96) {
@@ -409,24 +418,25 @@ bool rom_pack_prepare(const char *rom_name, rom_progress_cb_t cb, void *ctx,
     char detail[96] = {0};
     int last_pct = -1;
     /* The header probe above advanced the stream; copy from page 0. */
+    bool sd_failed = false;
     if (fseek(f, 0, SEEK_SET) != 0) {
         free(buf);
         free(wbuf);
         fclose(f);
         set_err(err, err_len, "SD seek failed");
+        sd_card_note_io_failure("ROM seek");
         return false;
     }
 
     for (uint32_t i = 0; i < n_pages && ok; i++) {
         size_t got = fread(buf, 1, ROM_PAGE, f);
-        if (got == 0) {
-            if (ferror(f)) {
-                ok = false;
-                fail_msg = "SD read error";
-                break;
-            }
-            memset(buf, 0xFF, ROM_PAGE);
-        } else if (got < ROM_PAGE) {
+        if (ferror(f)) {
+            sd_failed = true;
+            ok = false;
+            fail_msg = "SD read error";
+            break;
+        }
+        if (got < ROM_PAGE) {
             memset(buf + got, 0xFF, ROM_PAGE - got);
         }
 
@@ -518,6 +528,7 @@ bool rom_pack_prepare(const char *rom_name, rom_progress_cb_t cb, void *ctx,
             uint32_t i = (k == 8) ? last_real
                                   : (uint32_t)((uint64_t)(n_pages - 1) * (uint32_t)k / 7u);
             if (fseek(f, (long)i * (long)ROM_PAGE, SEEK_SET) != 0) {
+                sd_failed = true;
                 fail_msg = "SD seek failed in verify";
                 ok = false;
                 break;
@@ -528,6 +539,7 @@ bool rom_pack_prepare(const char *rom_name, rom_progress_cb_t cb, void *ctx,
             }
             size_t got = fread(buf, 1, want, f);
             if (got != want) {
+                sd_failed = true;
                 fail_msg = "SD reread failed in verify";
                 ok = false;
                 break;
@@ -553,6 +565,9 @@ bool rom_pack_prepare(const char *rom_name, rom_progress_cb_t cb, void *ctx,
     free(buf);
     free(wbuf);
     fclose(f);
+    if (sd_failed) {
+        sd_card_note_io_failure("ROM pack");
+    }
 
     if (!ok) {
         rom_invalidate_flashed();

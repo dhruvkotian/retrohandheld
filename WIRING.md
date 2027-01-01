@@ -247,8 +247,9 @@ to GND. Internal pull-ups are enabled, so no external resistors are needed.
   selected value by 5%, B returns to the main menu. Both values are stored
   in NVS and restored on boot.
 - Gallery: Up/Down selects a screenshot, A/Start opens the preview,
-  Left/Right browses previews, B returns, and Select rescans `/screenshots/`.
-  Screenshots are saved as `/screenshots/shot_NNNN.bmp`.
+  Left/Right browses previews, B returns, and Select rescans `/screenshots/`
+  (remounting the SD card if it was lost). Screenshots are saved as
+  `/screenshots/shot_NNNN.bmp`.
 - In game:
   - `L + R`: opens the in-game menu (pauses emulation).
   - `L + R + Start`: flushes the save and restarts to the menu.
@@ -266,10 +267,98 @@ to GND. Internal pull-ups are enabled, so no external resistors are needed.
     renders every fourth emulated frame); its state is stored in NVS and
     survives reboots. An `FF` badge is shown on the game image when active.
   - Volume (0-100%, 5% steps) is stored in NVS and restored on boot.
-- SD mount error screen: A or Start retries mounting the card, L opens the
+- SD mount error screen: A or Start retries mounting the card (also shown
+  automatically if a mounted card stops responding at runtime), L opens the
   WiFi portal, B returns to the main menu.
 - WiFi portal screen: B/Select leaves the portal and returns to the previous
   screen; A/Start rescans storage.
+
+## Troubleshooting and failure modes
+
+### microSD mount failure or removal
+
+The card is optional. On boot the firmware retries mounting up to eight times
+with progressive delays, then continues to the main menu even if the mount
+fails. `Game Library` still lists a ROM already packed into flash. The SD error
+screen shows the ESP-IDF error code and the CS/MISO pin numbers.
+
+- **Boot log:** a healthy card prints `sd_card: mounted on attempt N`; failed
+  attempts print `sd_card: mount attempt N/8 failed: ...` and a final
+  `sd_card: mount failed after 8 attempts`. `ESP_ERR_INVALID_RESPONSE (0x108)`
+  usually means a bad contact, missing 10 kOhm pull-up, swapped MISO/MOSI, or a
+  brownout on the 3.3 V rail. Reseat the card, shorten wires, verify common GND
+  and `CS=GPIO14` / `MISO=GPIO13`.
+- **Retry without reboot:** press `A`/Start (touch **RETRY**) on the SD error
+  screen, or `Select`/touch **SCAN** in Game Library or Gallery. The firmware
+  unmounts any stale FAT/VFS registration before remounting, so retrying after a
+  failed attempt or card swap is safe. The WiFi portal also attempts one mount
+  before an upload if no card was present at boot.
+- **Card removed or failed after boot:** while the main UI is idle, a mounted
+  card is checked with a lightweight status command about once per second. If
+  it stops responding, the firmware logs
+  `sd_card: SD status probe failed ... card lost` and
+  `retro: SD card lost at runtime`, unmounts the filesystem safely, clears
+  SD-only library/gallery entries, and switches Library/Detail to the SD error
+  screen (Gallery returns to its not-mounted view). Reinsert the card and
+  press Retry/SCAN to remount; no reboot is required. Flash-packed ROMs remain
+  playable.
+- **Transient I/O errors:** a failed save, screenshot, upload, or directory read
+  probes the card first. If the card still answers, the mount is kept and the
+  error is handled as a normal file error (for example a full card or missing
+  file). Logs say `... failed; card still responds, keeping mount`. If the probe
+  fails, the card is unmounted so the UI reports it as missing.
+- **While playing:** if the card disappears during a game, battery-save retries
+  stop after the probe fails and save-state/screenshot actions show an error.
+  After exiting/restarting, the main menu detects the missing card and offers
+  Retry.
+
+### Display jitter, random pixels, or blank panel
+
+- **Blank or dark panel:** the backlight is enabled after panel reset and uses
+  PWM with the configured active-high/active-low polarity. If PWM setup fails,
+  the log shows `display: backlight PWM init failed; using on/off GPIO` and the
+  backlight still switches on/off at full brightness. Check `BL_EN` (GPIO38 on
+  the 4.0" profile), panel power, and the reset/CS/DC pins. A loose backlight
+  wire can look like a firmware fault.
+- **Shared SPI integrity:** the display and microSD share SPI2. The firmware
+  completes any pending asynchronous display DMA before a synchronous display
+  update or any SD/save operation, and the 480x320 PSRAM framebuffer is copied
+  in bounded chunks through an internal DMA bounce buffer. If you still see
+  jitter or stray pixels, keep SCK/MOSI/MISO/CS wires short, fit the SD pull-ups,
+  and confirm no other device drives the bus. Try a lower
+  `CONFIG_BOARD_LCD_SPI_HZ` if the wires are long.
+- **SPI transfer errors:** runtime transfers no longer abort on error. A failed
+  transaction logs one of `display: SPI short tx failed`,
+  `display: SPI DMA tx failed`, `display: SPI async queue failed`, or
+  `display: async SPI wait failed`, then recovers at the next redraw. Repeated
+  messages point to wiring/power or an SPI clock too high for the panel.
+- **Partial menu updates:** animated menus redraw and flush only the wave band,
+  with clipping inside the bank. If only the wave area updates, that is expected;
+  any full-screen transition flushes the complete panel.
+
+### Console errors and logs
+
+Open the serial monitor at 115200 baud (or capture `/dev/ttyACM0`) to inspect
+boot. Healthy markers include:
+
+```
+App version: 1.3.0
+display: ST7796S initialised: ... (or ST7735 initialised)
+sd_card: mounted on attempt 1
+sd_card: /sdcard/roms: N .gba file(s) ...
+```
+
+Common messages:
+
+- `sd_card: mount attempt ... failed` / `mount failed after 8 attempts` —
+  hardware/contact issue; see above.
+- `sd_card: unmount failed` — fallback unregisters the VFS path and continues.
+- `... failed; card still responds, keeping mount` — file-level error on a
+  healthy card; the operation returns a UI error.
+- `SD status probe failed ... card lost` — runtime card loss; safe unmount.
+- `display: SPI ... failed` — bus transfer error; check wiring/clock.
+- `gba: ...` or `systemMessage` — emulator-core diagnostics; a bad cart image
+  is invalidated and the device restarts cleanly.
 
 ## Building for a profile
 

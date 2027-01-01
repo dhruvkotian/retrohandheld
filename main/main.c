@@ -10,6 +10,7 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "gba_runner.h"
@@ -34,6 +35,8 @@ static const char *TAG = "retro";
 static st7735_t s_disp;
 static rom_list_t *s_roms;
 static screenshot_list_t *s_gallery;
+static rom_list_t s_roms_fallback;
+static screenshot_list_t s_gallery_fallback;
 static sdmmc_card_t *s_card;
 static esp_err_t s_sd_err = ESP_FAIL;
 static bool s_sd_mounted;
@@ -1333,8 +1336,11 @@ static void refresh_rom_list(void)
             s_roms->count = 0;
             s_roms->total_gba = 0;
         }
+        s_sd_mounted = sd_card_is_mounted();
+        s_sd_err = s_sd_mounted ? ESP_OK : sd_card_last_error();
     } else {
         memset(s_roms, 0, sizeof(*s_roms));
+        s_sd_err = sd_card_last_error();
     }
 
     char fname[128];
@@ -1385,6 +1391,9 @@ static bool mount_and_scan(void)
             ESP_LOGI(TAG, "SD: total %llu MB, free %llu MB",
                      (unsigned long long)(total / (1024 * 1024)),
                      (unsigned long long)(free_bytes / (1024 * 1024)));
+        } else {
+            ESP_LOGW(TAG, "SD: filesystem info failed; verifying card");
+            sd_card_note_io_failure("filesystem info");
         }
     }
     refresh_rom_list();
@@ -1437,6 +1446,11 @@ static void launch_selected_rom(void)
         snprintf(s_launch_err, sizeof(s_launch_err), "%s",
                  err[0] ? err : "Launch failed");
         ESP_LOGE(TAG, "launch failed: %s", s_launch_err);
+        if (!sd_card_is_mounted()) {
+            s_sd_mounted = false;
+            s_sd_err = sd_card_last_error();
+            refresh_rom_list();
+        }
         draw_launch_screen();
     }
 }
@@ -1524,6 +1538,8 @@ static void gallery_scan_list(void)
     if (screenshot_scan(s_gallery) < 0) {
         memset(s_gallery, 0, sizeof(*s_gallery));
     }
+    s_sd_mounted = sd_card_is_mounted();
+    s_sd_err = s_sd_mounted ? ESP_OK : sd_card_last_error();
     if (s_gallery->count <= 0) {
         s_gallery_sel = 0;
         s_gallery_top = 0;
@@ -1569,8 +1585,15 @@ static bool gallery_load_selected(void)
         SCREENSHOT_MAX_WIDTH, SCREENSHOT_MAX_HEIGHT,
         &s_gallery_img_w, &s_gallery_img_h, err, sizeof(err));
     if (!ok) {
-        snprintf(s_gallery_img_err, sizeof(s_gallery_img_err), "%s",
-                 err[0] ? err : "Cannot load image");
+        s_sd_mounted = sd_card_is_mounted();
+        if (!s_sd_mounted) {
+            s_sd_err = sd_card_last_error();
+            snprintf(s_gallery_img_err, sizeof(s_gallery_img_err),
+                     "SD card not mounted");
+        } else {
+            snprintf(s_gallery_img_err, sizeof(s_gallery_img_err), "%s",
+                     err[0] ? err : "Cannot load image");
+        }
         return false;
     }
     s_gallery_img_ok = true;
@@ -1616,6 +1639,29 @@ static void gallery_rescan(void)
     }
     gallery_scan_list();
     draw_gallery_screen();
+}
+
+/* Called from the idle loop when the card that was mounted at boot stops
+ * responding (power dip, loose jumper, card removed). The mount is already
+ * torn down by sd_card_check_alive(); update local state and leave screens
+ * that depend on the card in a recoverable state. */
+static void handle_sd_loss(void)
+{
+    s_sd_mounted = sd_card_is_mounted();
+    s_sd_err = sd_card_last_error();
+    ESP_LOGE(TAG, "SD card lost at runtime: %s (0x%x)",
+             esp_err_to_name(s_sd_err), (unsigned)s_sd_err);
+    refresh_rom_list();
+    gallery_scan_list();
+    if (s_screen == SCREEN_LIBRARY || s_screen == SCREEN_DETAIL) {
+        s_screen = SCREEN_SD_ERROR;
+        draw_current_screen();
+    } else if (s_screen == SCREEN_GALLERY) {
+        draw_gallery_screen();
+    } else if (s_screen == SCREEN_GALLERY_VIEW) {
+        s_screen = SCREEN_GALLERY;
+        draw_gallery_screen();
+    }
 }
 
 static void open_home_item(int idx)
@@ -1922,8 +1968,26 @@ void app_main(void)
 {
     s_roms = (rom_list_t *)heap_caps_calloc(1, sizeof(rom_list_t),
                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_roms == NULL) {
+        s_roms = (rom_list_t *)heap_caps_calloc(
+            1, sizeof(rom_list_t), MALLOC_CAP_8BIT);
+    }
+    if (s_roms == NULL) {
+        ESP_LOGW(TAG, "PSRAM/internal alloc failed; using static ROM list");
+        memset(&s_roms_fallback, 0, sizeof(s_roms_fallback));
+        s_roms = &s_roms_fallback;
+    }
     s_gallery = (screenshot_list_t *)heap_caps_calloc(
         1, sizeof(screenshot_list_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_gallery == NULL) {
+        s_gallery = (screenshot_list_t *)heap_caps_calloc(
+            1, sizeof(screenshot_list_t), MALLOC_CAP_8BIT);
+    }
+    if (s_gallery == NULL) {
+        ESP_LOGW(TAG, "PSRAM/internal alloc failed; using static gallery list");
+        memset(&s_gallery_fallback, 0, sizeof(s_gallery_fallback));
+        s_gallery = &s_gallery_fallback;
+    }
     ESP_LOGI(TAG, "==========================================");
     ESP_LOGI(TAG, " ESP32-S3 retro handheld - ROM browser");
     ESP_LOGI(TAG, " display=%s %sx%s ui_scale=%u",
@@ -1937,8 +2001,12 @@ void app_main(void)
     esp_err_t nvs_err = nvs_flash_init();
     if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES ||
         nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        nvs_err = nvs_flash_init();
+        esp_err_t erase_err = nvs_flash_erase();
+        if (erase_err != ESP_OK) {
+            ESP_LOGW(TAG, "NVS erase failed: %s", esp_err_to_name(erase_err));
+        } else {
+            nvs_err = nvs_flash_init();
+        }
     }
     if (nvs_err != ESP_OK) {
         ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(nvs_err));
@@ -1969,15 +2037,29 @@ void app_main(void)
         .quadhd_io_num = -1,
         .max_transfer_sz = 32768,
     };
-    ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO));
+    esp_err_t spi_err = spi_bus_initialize(SPI2_HOST, &buscfg,
+                                           SPI_DMA_CH_AUTO);
+    if (spi_err != ESP_OK) {
+        ESP_LOGE(TAG, "SPI bus init failed: %s (0x%x); restarting",
+                 esp_err_to_name(spi_err), (unsigned)spi_err);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_restart();
+    }
     ESP_LOGI(TAG, "SPI bus ready: SCK=%d MOSI=%d MISO=%d",
              PIN_SPI_SCK, PIN_SPI_MOSI, PIN_SPI_MISO);
 
     ESP_LOGI(TAG, "initialising display CS=%d DC=%d RST=%d BL=%d",
              PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST, PIN_LCD_BL);
-    ESP_ERROR_CHECK(display_init(&s_disp, SPI2_HOST, BOARD_LCD_DRIVER,
-                                 PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST,
-                                 PIN_LCD_BL, LCD_SPI_HZ, LCD_BGR, LCD_INVERT));
+    esp_err_t disp_err = display_init(&s_disp, SPI2_HOST, BOARD_LCD_DRIVER,
+                                      PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST,
+                                      PIN_LCD_BL, LCD_SPI_HZ, LCD_BGR,
+                                      LCD_INVERT);
+    if (disp_err != ESP_OK) {
+        ESP_LOGE(TAG, "display init failed: %s (0x%x); restarting",
+                 esp_err_to_name(disp_err), (unsigned)disp_err);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_restart();
+    }
     st7735_set_rotation(&s_disp, LCD_ROTATION);
     st7735_set_backlight(&s_disp, s_brightness);
 
@@ -1995,8 +2077,17 @@ void app_main(void)
     draw_current_screen();
 
     TickType_t last_anim = xTaskGetTickCount();
+    TickType_t last_sd_check = xTaskGetTickCount();
     while (1) {
         bool interacted = false;
+        if (s_sd_mounted && s_screen != SCREEN_PORTAL &&
+            (xTaskGetTickCount() - last_sd_check) >= pdMS_TO_TICKS(1000)) {
+            last_sd_check = xTaskGetTickCount();
+            if (!sd_card_check_alive()) {
+                handle_sd_loss();
+                interacted = true;
+            }
+        }
         if (s_screen == SCREEN_PORTAL) {
             wifi_portal_status_t st;
             wifi_portal_get_status(&st);

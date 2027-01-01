@@ -24,11 +24,13 @@
 #include "cheats.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "board_pins.h"
 #include "esp_log.h"
+#include "sd_card.h"
 #include "st7735.h"
 
 #include "gba.h"
@@ -188,10 +190,18 @@ static bool add_code_line(cheat_type_t type, const char *line,
 static void load_file(void)
 {
     st7735_bus_lock();
+    errno = 0;
     FILE *f = fopen(sFilePath, "r");
     if (f == NULL) {
+        int open_errno = errno;
         st7735_bus_unlock();
-        ESP_LOGI(TAG, "no cheat file at %s", sFilePath);
+        if (open_errno != ENOENT) {
+            ESP_LOGE(TAG, "cannot open cheat file %s: %s", sFilePath,
+                     strerror(open_errno));
+            sd_card_note_io_failure("cheat file open");
+        } else {
+            ESP_LOGI(TAG, "no cheat file at %s", sFilePath);
+        }
         return;
     }
 
@@ -259,8 +269,13 @@ static void load_file(void)
             sGroups[curGroup].count += cheatsNumber - before;
         }
     }
+    bool read_failed = ferror(f) != 0;
     fclose(f);
     st7735_bus_unlock();
+    if (read_failed) {
+        ESP_LOGE(TAG, "error reading cheat file %s", sFilePath);
+        sd_card_note_io_failure("cheat file read");
+    }
 
     ESP_LOGI(TAG, "loaded %s: %d cheats / %d core codes (%d skipped)",
              sFilePath, sGroupCount, cheatsNumber, skipped);

@@ -13,6 +13,7 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 - No-SD fallback: upload and play a ROM directly from internal flash
 - Optional I2S audio output (MAX98357A, PCM5102A, ES8311) with volume control
 - Backlight PWM brightness control with NVS persistence
+- Runtime microSD loss detection, safe unmount/remount, and explicit error reporting
 - Configurable board profile (display controller, pins, touch, audio, WiFi) via Kconfig
 
 ## Install
@@ -154,6 +155,29 @@ touch wiring, plus pin defaults and remapping notes.
 > and flush only the wave band, and the PSRAM framebuffer is streamed through
 > an internal DMA bounce buffer. The 160×128 profile uses a direct
 > scanline path and reaches ~60 fps.
+
+### Failure handling and recovery
+
+- **SD card fails to mount:** boot retries the card several times, then continues
+  to the main menu. Game Library still shows any flash-packed ROM; the SD error
+  screen reports the error code and wiring hints. Insert/reseat the card and
+  press `A`/Start (or touch **RETRY**) to mount again without rebooting.
+- **SD card disappears after boot:** while idle, the firmware probes a mounted
+  card about once per second. If it stops responding, the filesystem is safely
+  unmounted, SD-only entries are cleared from the library and gallery, and the
+  SD error screen (or Gallery's **SD CARD NOT MOUNTED** view) is shown. Reinsert
+  the card and retry/rescan; flash-packed ROMs remain available.
+- **Saves, screenshots, and uploads:** failures are reported on screen and in the
+  serial log instead of leaving a stale mount or partial file. If the card is
+  lost during a game, battery-save retries stop cleanly and the state is saved
+  again after relaunching with a working card.
+- **Display jitter/random pixels:** all shared-SPI users take the same bus lock,
+  pending asynchronous DMA is completed before any synchronous transfer or SD
+  access, and PSRAM framebuffers are always streamed through the internal DMA
+  bounce buffer. Transfer errors are logged without aborting the firmware.
+
+See the troubleshooting section in [WIRING.md](WIRING.md) for serial-log
+messages and hardware checks.
 
 ## Build from source
 

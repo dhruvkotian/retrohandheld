@@ -8,6 +8,7 @@
  */
 #include "save.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -62,8 +63,6 @@ void saveInit(const char *romName)
         return;
     }
 
-    (void)mkdir(SAVE_DIR, 0775);
-
     char base[256];
     snprintf(base, sizeof(base), "%s", romName);
     char *dot = strrchr(base, '.');
@@ -74,6 +73,7 @@ void saveInit(const char *romName)
     snprintf(gTmp, sizeof(gTmp), "%s/%s.tmp", SAVE_DIR, base);
 
     st7735_bus_lock();
+    (void)mkdir(SAVE_DIR, 0775);
     FILE *f = fopen(gPath, "rb");
     if (f) {
         size_t got = fread(libretro_save_buf, 1, LIBRETRO_SAVE_BUF_LEN, f);
@@ -96,31 +96,46 @@ bool saveFlush(void)
     if (!gEnabled) {
         return false;
     }
+    if (!sd_card_is_mounted()) {
+        gEnabled = false;
+        ESP_LOGE(TAG, "SD card not mounted: battery saves disabled");
+        return false;
+    }
 
     st7735_bus_lock();
     uint32_t sum = saveSum();
+    const char *fail = NULL;
     FILE *f = fopen(gTmp, "wb");
     if (!f) {
-        st7735_bus_unlock();
-        ESP_LOGE(TAG, "cannot open %s for writing", gTmp);
-        return false;
-    }
-    size_t put = fwrite(libretro_save_buf, 1, LIBRETRO_SAVE_BUF_LEN, f);
-    fclose(f);
-    if (put != LIBRETRO_SAVE_BUF_LEN) {
-        st7735_bus_unlock();
-        ESP_LOGE(TAG, "short write %u/%u to %s", (unsigned)put,
-                 (unsigned)LIBRETRO_SAVE_BUF_LEN, gTmp);
-        unlink(gTmp);
-        return false;
-    }
-    unlink(gPath);
-    if (rename(gTmp, gPath) != 0) {
-        st7735_bus_unlock();
-        ESP_LOGE(TAG, "rename %s -> %s failed", gTmp, gPath);
-        return false;
+        fail = "open";
+    } else {
+        size_t put = fwrite(libretro_save_buf, 1, LIBRETRO_SAVE_BUF_LEN, f);
+        int close_rc = fclose(f);
+        if (put != LIBRETRO_SAVE_BUF_LEN) {
+            fail = "write";
+            unlink(gTmp);
+        } else if (close_rc != 0) {
+            fail = "close";
+            unlink(gTmp);
+        } else {
+            unlink(gPath);
+            if (rename(gTmp, gPath) != 0) {
+                fail = "rename";
+                unlink(gTmp);
+            }
+        }
     }
     st7735_bus_unlock();
+
+    if (fail != NULL) {
+        ESP_LOGE(TAG, "battery save %s failed for %s", fail, gTmp);
+        sd_card_note_io_failure("battery save");
+        if (!sd_card_is_mounted()) {
+            gEnabled = false;
+            ESP_LOGE(TAG, "SD card lost: battery saves disabled");
+        }
+        return false;
+    }
 
     gFlushedSum = sum;
     gPrevSum = sum;
@@ -258,14 +273,22 @@ bool saveStateExists(int slot)
     if (!statePaths(slot)) {
         return false;
     }
+    st7735_bus_lock();
     struct stat st;
-    return stat(gStatePath, &st) == 0 && st.st_size > 0;
+    bool ok = stat(gStatePath, &st) == 0 && st.st_size > 0;
+    st7735_bus_unlock();
+    return ok;
 }
 
 bool saveStateSave(int slot, char *err, size_t errLen)
 {
     if (!gEnabled) {
-        setErr(err, errLen, "Save system not initialised");
+        setErr(err, errLen, "SD card not mounted");
+        return false;
+    }
+    if (!sd_card_is_mounted()) {
+        gEnabled = false;
+        setErr(err, errLen, "SD card not mounted");
         return false;
     }
     if (!statePaths(slot)) {
@@ -299,8 +322,8 @@ bool saveStateSave(int slot, char *err, size_t errLen)
     memcpy(hdr.rom_id, rom + 0xA0, sizeof(hdr.rom_id));
     memcpy(hdr.rom_base, gStateBase, sizeof(hdr.rom_base));
 
-    (void)mkdir(STATES_DIR, 0775);
     st7735_bus_lock();
+    (void)mkdir(STATES_DIR, 0775);
     FILE *f = fopen(gStateTmp, "wb");
     if (f == NULL) {
         st7735_bus_unlock();
@@ -324,7 +347,13 @@ bool saveStateSave(int slot, char *err, size_t errLen)
     st7735_bus_unlock();
 
     if (!ok) {
-        setErr(err, errLen, "SD write failed for save state");
+        sd_card_note_io_failure("save state write");
+        if (!sd_card_is_mounted()) {
+            gEnabled = false;
+        }
+        setErr(err, errLen, sd_card_is_mounted()
+                                ? "SD write failed for save state"
+                                : "SD card not mounted");
         return false;
     }
     ESP_LOGI(TAG, "saved state slot %d: %u bytes (crc %08x) -> %s",
@@ -334,8 +363,11 @@ bool saveStateSave(int slot, char *err, size_t errLen)
 
 bool saveStateLoad(int slot, char *err, size_t errLen)
 {
-    if (!gEnabled) {
-        setErr(err, errLen, "Save system not initialised");
+    if (!gEnabled || !sd_card_is_mounted()) {
+        if (!sd_card_is_mounted()) {
+            gEnabled = false;
+        }
+        setErr(err, errLen, "SD card not mounted");
         return false;
     }
     if (!statePaths(slot)) {
@@ -351,18 +383,31 @@ bool saveStateLoad(int slot, char *err, size_t errLen)
     }
 
     st7735_bus_lock();
+    errno = 0;
     FILE *f = fopen(gStatePath, "rb");
     if (f == NULL) {
+        int open_errno = errno;
         st7735_bus_unlock();
-        setErr(err, errLen, "Slot is empty");
+        if (open_errno != ENOENT) {
+            sd_card_note_io_failure("save state open");
+            setErr(err, errLen, "SD read failed for save state");
+        } else {
+            setErr(err, errLen, "Slot is empty");
+        }
         return false;
     }
     state_header_t hdr;
     bool ok = fread(&hdr, 1, sizeof(hdr), f) == sizeof(hdr);
     if (!ok) {
+        bool read_failed = ferror(f) != 0;
         fclose(f);
         st7735_bus_unlock();
-        setErr(err, errLen, "State file header is truncated");
+        if (read_failed) {
+            sd_card_note_io_failure("save state read");
+            setErr(err, errLen, "SD read failed for save state");
+        } else {
+            setErr(err, errLen, "State file header is truncated");
+        }
         return false;
     }
     if (memcmp(hdr.magic, STATE_MAGIC, sizeof(hdr.magic)) != 0 ||
@@ -388,11 +433,17 @@ bool saveStateLoad(int slot, char *err, size_t errLen)
         return false;
     }
     size_t got = fread(gStateBuf, 1, hdr.payload_size, f);
+    bool payload_read_failed = ferror(f) != 0;
     fclose(f);
     st7735_bus_unlock();
 
     if (got != hdr.payload_size) {
-        setErr(err, errLen, "State file is truncated");
+        if (payload_read_failed) {
+            sd_card_note_io_failure("save state read");
+            setErr(err, errLen, "SD read failed for save state");
+        } else {
+            setErr(err, errLen, "State file is truncated");
+        }
         return false;
     }
     uint32_t crc = crc32_calc(gStateBuf, hdr.payload_size);

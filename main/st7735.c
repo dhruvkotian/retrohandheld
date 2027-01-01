@@ -28,14 +28,22 @@ static spi_transaction_t s_async_tx[4];
 
 static void st7735_async_finish_locked(void)
 {
-    if (!s_async_active) {
+    if (!s_async_active || s_async_dev == NULL) {
+        s_async_active = false;
+        s_async_count = 0;
+        s_async_dev = NULL;
         return;
     }
+    st7735_t *dev = s_async_dev;
     for (int i = 0; i < s_async_count; i++) {
         spi_transaction_t *done = NULL;
-        (void)spi_device_get_trans_result(s_async_dev->spi, &done, portMAX_DELAY);
+        esp_err_t err = spi_device_get_trans_result(dev->spi, &done,
+                                                     portMAX_DELAY);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "async SPI wait failed: %s", esp_err_to_name(err));
+        }
     }
-    cs_high(s_async_dev);
+    cs_high(dev);
     s_async_active = false;
     s_async_count = 0;
     s_async_dev = NULL;
@@ -188,8 +196,12 @@ void st7735_set_backlight(st7735_t *d, int percent)
 
 // Small transfers (commands/arguments, <=4 bytes per transaction).
 // Uses SPI_TRANS_USE_TXDATA so stack buffers are safe with DMA enabled.
-static void spi_tx_short(st7735_t *d, const uint8_t *data, size_t len)
+// Returns an error instead of aborting on a transient/broken SPI transfer.
+static esp_err_t spi_tx_short(st7735_t *d, const uint8_t *data, size_t len)
 {
+    if (d == NULL || d->spi == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
     size_t off = 0;
     while (off < len) {
         size_t n = len - off;
@@ -200,18 +212,30 @@ static void spi_tx_short(st7735_t *d, const uint8_t *data, size_t len)
         t.flags = SPI_TRANS_USE_TXDATA;
         t.length = n * 8;
         memcpy(t.tx_data, data + off, n);
-        ESP_ERROR_CHECK(spi_device_polling_transmit(d->spi, &t));
+        esp_err_t err = spi_device_polling_transmit(d->spi, &t);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "SPI short tx failed: %s", esp_err_to_name(err));
+            return err;
+        }
         off += n;
     }
+    return ESP_OK;
 }
 
 // Large transfers must come from DMA-capable internal RAM.
-static void spi_tx_dma(st7735_t *d, const void *data, size_t len)
+static esp_err_t spi_tx_dma(st7735_t *d, const void *data, size_t len)
 {
+    if (d == NULL || d->spi == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
     spi_transaction_t t = {0};
     t.length = len * 8;
     t.tx_buffer = data;
-    ESP_ERROR_CHECK(spi_device_polling_transmit(d->spi, &t));
+    esp_err_t err = spi_device_polling_transmit(d->spi, &t);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "SPI DMA tx failed: %s", esp_err_to_name(err));
+    }
+    return err;
 }
 
 static void write_cmd(st7735_t *d, uint8_t cmd, const uint8_t *data, size_t len)
@@ -414,7 +438,16 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_ERROR_CHECK(gpio_config(&io));
+    esp_err_t io_err = gpio_config(&io);
+    if (io_err != ESP_OK) {
+        ESP_LOGE(TAG, "LCD control GPIO config failed: %s",
+                 esp_err_to_name(io_err));
+        free(d->fb);
+        d->fb = NULL;
+        free(d->tx_stage);
+        d->tx_stage = NULL;
+        return io_err;
+    }
 
     d->bl_pwm = backlight_init_pin(d);
     d->bl_brightness = 100;
@@ -629,6 +662,10 @@ void st7735_draw_text(st7735_t *d, int x, int y, const char *text,
  * tx_stage. Called with caller not holding the bus lock. */
 static void flush_rows_staged(st7735_t *d, int y, int rows)
 {
+    if (d == NULL || d->fb == NULL || d->tx_stage == NULL ||
+        d->spi == NULL) {
+        return;
+    }
     if (y < 0) {
         rows += y;
         y = 0;
@@ -655,7 +692,9 @@ static void flush_rows_staged(st7735_t *d, int y, int rows)
             n = d->tx_stage_size;
         }
         memcpy(d->tx_stage, p + off, n);
-        spi_tx_dma(d, d->tx_stage, n);
+        if (spi_tx_dma(d, d->tx_stage, n) != ESP_OK) {
+            break;
+        }
         off += n;
     }
     cs_high(d);
@@ -664,7 +703,7 @@ static void flush_rows_staged(st7735_t *d, int y, int rows)
 
 void st7735_flush_rows(st7735_t *d, int y, int rows)
 {
-    if (d == NULL) {
+    if (d == NULL || d->fb == NULL || d->spi == NULL) {
         return;
     }
     if (d->fb_external) {
@@ -696,7 +735,9 @@ void st7735_flush_rows(st7735_t *d, int y, int rows)
         if (n > 32768) {
             n = 32768;
         }
-        spi_tx_dma(d, p + off, n);
+        if (spi_tx_dma(d, p + off, n) != ESP_OK) {
+            break;
+        }
     }
     cs_high(d);
     st7735_bus_unlock();
@@ -705,15 +746,19 @@ void st7735_flush_rows(st7735_t *d, int y, int rows)
 void st7735_flush_band_async(st7735_t *d, const uint16_t *pixels,
                              int y, int rows)
 {
-    if (d == NULL || pixels == NULL) {
+    if (d == NULL || pixels == NULL || d->spi == NULL) {
         return;
     }
     if (d->fb_external) {
-        // For a PSRAM framebuffer use the safe staged synchronous path.
+        /* DMA cannot read PSRAM. The only valid external-framebuffer caller
+         * passes the whole framebuffer base; other regions must use the
+         * synchronous staged path (st7735_flush_rows / rows_async). */
         if (pixels == d->fb) {
             flush_rows_staged(d, y, rows);
-            return;
+        } else {
+            ESP_LOGW(TAG, "async flush of PSRAM band skipped");
         }
+        return;
     }
     if (y < 0) {
         rows += y;
@@ -731,27 +776,60 @@ void st7735_flush_band_async(st7735_t *d, const uint16_t *pixels,
 
     const size_t total = (size_t)d->panel_width * (size_t)rows * 2;
     const uint8_t *p = (const uint8_t *)pixels;
+    const int cap = (int)(sizeof(s_async_tx) / sizeof(s_async_tx[0]));
+    int count = 0;
+    bool failed = false;
+
     cs_low(d);
     dc_data(d);
-    int count = 0;
     for (size_t off = 0; off < total; off += 32768) {
         size_t n = total - off;
         if (n > 32768) {
             n = 32768;
         }
-        if (count >= (int)(sizeof(s_async_tx) / sizeof(s_async_tx[0]))) {
-            /* More chunks than our queue can track: fall back to polling. */
-            spi_tx_dma(d, p + off, n);
-            continue;
+        if (count >= cap) {
+            /* Wait for the current batch while keeping CS asserted so the
+             * RAMWR data stream remains ordered, then reuse the slots. */
+            for (int i = 0; i < count; i++) {
+                spi_transaction_t *done = NULL;
+                esp_err_t werr = spi_device_get_trans_result(
+                    d->spi, &done, portMAX_DELAY);
+                if (werr != ESP_OK) {
+                    ESP_LOGE(TAG, "async SPI wait failed: %s",
+                             esp_err_to_name(werr));
+                    failed = true;
+                    break;
+                }
+            }
+            count = 0;
+            if (failed) {
+                break;
+            }
         }
         memset(&s_async_tx[count], 0, sizeof(s_async_tx[count]));
         s_async_tx[count].length = n * 8;
-        s_async_tx[count].tx_buffer = p + off;
-        ESP_ERROR_CHECK(spi_device_queue_trans(d->spi, &s_async_tx[count],
-                                               portMAX_DELAY));
+        s_async_tx[count].tx_buffer = (void *)(p + off);
+        esp_err_t qerr = spi_device_queue_trans(d->spi, &s_async_tx[count],
+                                                portMAX_DELAY);
+        if (qerr != ESP_OK) {
+            ESP_LOGE(TAG, "SPI async queue failed: %s",
+                     esp_err_to_name(qerr));
+            failed = true;
+            break;
+        }
         count++;
     }
-    if (count > 0) {
+    if (failed) {
+        /* Drain whatever was already queued before releasing the bus. */
+        for (int i = 0; i < count; i++) {
+            spi_transaction_t *done = NULL;
+            (void)spi_device_get_trans_result(d->spi, &done, portMAX_DELAY);
+        }
+        cs_high(d);
+        s_async_active = false;
+        s_async_count = 0;
+        s_async_dev = NULL;
+    } else if (count > 0) {
         s_async_dev = d;
         s_async_count = count;
         s_async_active = true;

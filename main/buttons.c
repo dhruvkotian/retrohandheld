@@ -52,7 +52,11 @@ void buttons_init(void)
     for (int i = 0; i < BTN_COUNT; i++) {
         cfg.pin_bit_mask |= (1ULL << s_pins[i]);
     }
-    ESP_ERROR_CHECK(gpio_config(&cfg));
+    esp_err_t cfg_err = gpio_config(&cfg);
+    if (cfg_err != ESP_OK) {
+        ESP_LOGE(TAG, "button GPIO config failed: %s",
+                 esp_err_to_name(cfg_err));
+    }
 
     // Let the pull-ups settle before taking the initial "released" state.
     vTaskDelay(pdMS_TO_TICKS(20));

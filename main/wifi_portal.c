@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -208,12 +209,14 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
     if (f == NULL) {
         free(buf);
         snprintf(err, err_len, "Cannot create file on SD card");
+        sd_card_note_io_failure("ROM upload create");
         return false;
     }
 
     uint8_t hdr[0xC0];
     size_t hdr_len = 0;
     bool ok = true;
+    bool io_failed = false;
     int remaining = (int)req->content_len;
     uint32_t received = 0;
 
@@ -246,6 +249,7 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
         st7735_bus_unlock();
         if (put != (size_t)n) {
             ok = false;
+            io_failed = true;
             snprintf(err, err_len, "SD card write failed");
             break;
         }
@@ -272,11 +276,13 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
         unlink(path);
         if (rename(tmp, path) != 0) {
             ok = false;
+            io_failed = true;
             snprintf(err, err_len, "Cannot finalise file on SD card");
             unlink(tmp);
         }
     } else if (!ok || !closed) {
         if (!closed) {
+            io_failed = true;
             snprintf(err, err_len, "SD card close failed");
         }
         unlink(tmp);
@@ -284,6 +290,9 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
     }
     st7735_bus_unlock();
     free(buf);
+    if (io_failed) {
+        sd_card_note_io_failure("ROM upload");
+    }
     return ok;
 }
 
@@ -460,6 +469,8 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         if (sd_card_info(&total, &free_bytes) != ESP_OK) {
             total = 0;
             free_bytes = 0;
+            sd_card_note_io_failure("portal filesystem info");
+            sd = sd_card_is_mounted();
         }
     }
 
@@ -502,10 +513,15 @@ static esp_err_t files_get_handler(httpd_req_t *req)
 
     if (sd_card_is_mounted()) {
         st7735_bus_lock();
+        errno = 0;
         DIR *dir = opendir(ROMS_DIR);
+        int open_errno = errno;
+        bool read_err = false;
         if (dir != NULL) {
             struct dirent *de;
+            errno = 0;
             while ((de = readdir(dir)) != NULL) {
+                errno = 0;
                 if (!is_gba_file(de->d_name)) {
                     continue;
                 }
@@ -527,9 +543,15 @@ static esp_err_t files_get_handler(httpd_req_t *req)
                 off += (size_t)n;
                 first = false;
             }
+            if (errno != 0) {
+                read_err = true;
+            }
             closedir(dir);
         }
         st7735_bus_unlock();
+        if ((dir == NULL && open_errno != ENOENT) || read_err) {
+            sd_card_note_io_failure("portal ROM list");
+        }
     }
     if (off + 2 < sizeof(json)) {
         json[off++] = ']';
@@ -552,9 +574,14 @@ static esp_err_t delete_post_handler(httpd_req_t *req)
     char path[320];
     snprintf(path, sizeof(path), "%s/%s", ROMS_DIR, name);
     st7735_bus_lock();
+    errno = 0;
     int rc = unlink(path);
+    int unlink_errno = errno;
     st7735_bus_unlock();
     if (rc != 0) {
+        if (unlink_errno != ENOENT) {
+            sd_card_note_io_failure("ROM delete");
+        }
         return send_json(req, "404 Not Found", "{\"ok\":false,\"error\":\"Delete failed\"}");
     }
     status_lock();

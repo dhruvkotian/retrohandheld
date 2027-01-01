@@ -4,6 +4,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,11 +19,18 @@
 #include "freertos/task.h"
 
 static const char *TAG = "sd_card";
-static bool s_mounted;
+static volatile bool s_mounted;
+static sdmmc_card_t *s_card;
+static esp_err_t s_last_err = ESP_ERR_INVALID_STATE;
 
 bool sd_card_is_mounted(void)
 {
-    return s_mounted;
+    return s_mounted && s_card != NULL;
+}
+
+esp_err_t sd_card_last_error(void)
+{
+    return s_last_err;
 }
 
 static int has_suffix_ci(const char *name, const char *suffix)
@@ -64,13 +72,36 @@ static void sd_bus_prepare(void)
     gpio_set_pull_mode(PIN_SPI_MISO, GPIO_PULLUP_ONLY);
 }
 
+/* Unmount any registered FAT volume/card handle. Must be called with the
+ * shared SPI bus lock held. Safe to call even if the card was pulled out; the
+ * VFS/FAT layer is released without requiring the card to respond. */
+static void sd_unmount_locked(void)
+{
+    s_mounted = false;
+    if (s_card == NULL) {
+        return;
+    }
+    esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, s_card);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "unmount failed: %s (0x%x)",
+                 esp_err_to_name(err), (unsigned)err);
+        /* Ensure the stale VFS registration cannot block a clean remount. */
+        (void)esp_vfs_fat_unregister_path(SD_MOUNT_POINT);
+    }
+    s_card = NULL;
+}
+
 esp_err_t sd_card_mount(sdmmc_card_t **out_card)
 {
     // The display shares SPI2 and can leave an async DMA transfer pending.
     // Serialize the whole mount sequence so card commands never interleave
     // with LCD traffic (recursive lock: callers may already hold it).
     st7735_bus_lock();
-    s_mounted = false;
+
+    // Drop any previous mount first so retries after a card swap or runtime
+    // fault never trip over an existing /sdcard registration.
+    sd_unmount_locked();
+    s_last_err = ESP_FAIL;
 
     esp_vfs_fat_sdmmc_mount_config_t mount_config = {
         .format_if_mount_failed = false,
@@ -102,7 +133,9 @@ esp_err_t sd_card_mount(sdmmc_card_t **out_card)
         ret = esp_vfs_fat_sdspi_mount(SD_MOUNT_POINT, &host, &slot_config,
                                       &mount_config, &card);
         if (ret == ESP_OK) {
+            s_card = card;
             s_mounted = true;
+            s_last_err = ESP_OK;
             ESP_LOGI(TAG, "mounted on attempt %d", attempt);
             sdmmc_card_print_info(stdout, card);
             if (out_card != NULL) {
@@ -112,7 +145,7 @@ esp_err_t sd_card_mount(sdmmc_card_t **out_card)
             return ESP_OK;
         }
         ESP_LOGW(TAG, "mount attempt %d/%d failed: %s (0x%x)",
-                 attempt, max_attempts, esp_err_to_name(ret), ret);
+                 attempt, max_attempts, esp_err_to_name(ret), (unsigned)ret);
         // Keep CS high between attempts so a half-selected card cannot latch
         // stray clocks.  Back off progressively for contact/power settling.
         sd_bus_prepare();
@@ -121,25 +154,78 @@ esp_err_t sd_card_mount(sdmmc_card_t **out_card)
         }
     }
 
+    s_last_err = ret;
     ESP_LOGE(TAG, "mount failed after %d attempts: %s (0x%x)",
-             max_attempts, esp_err_to_name(ret), ret);
+             max_attempts, esp_err_to_name(ret), (unsigned)ret);
+    ESP_LOGW(TAG, "check microSD seating, 3.3V/GND, CS=GPIO%d, MISO=GPIO%d",
+             PIN_SD_CS, PIN_SPI_MISO);
     st7735_bus_unlock();
     return ret;
 }
 
+bool sd_card_check_alive(void)
+{
+    if (!s_mounted || s_card == NULL) {
+        return false;
+    }
+    st7735_bus_lock();
+    bool alive = false;
+    if (s_mounted && s_card != NULL) {
+        esp_err_t err = sdmmc_get_status(s_card);
+        if (err == ESP_OK) {
+            alive = true;
+        } else {
+            ESP_LOGE(TAG, "SD status probe failed: %s (0x%x); card lost",
+                     esp_err_to_name(err), (unsigned)err);
+            s_last_err = err;
+            sd_unmount_locked();
+        }
+    }
+    st7735_bus_unlock();
+    return alive;
+}
+
+void sd_card_note_io_failure(const char *reason)
+{
+    if (!s_mounted || s_card == NULL) {
+        return;
+    }
+    const char *what = reason != NULL ? reason : "I/O error";
+    st7735_bus_lock();
+    if (s_mounted && s_card != NULL) {
+        esp_err_t err = sdmmc_get_status(s_card);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "SD %s failed and card no longer responds: %s (0x%x); unmounting",
+                     what, esp_err_to_name(err), (unsigned)err);
+            s_last_err = err;
+            sd_unmount_locked();
+        } else {
+            s_last_err = ESP_OK;
+            ESP_LOGW(TAG, "SD %s failed; card still responds, keeping mount",
+                     what);
+        }
+    }
+    st7735_bus_unlock();
+}
+
 esp_err_t sd_card_info(uint64_t *total_bytes, uint64_t *free_bytes)
 {
+    if (!sd_card_is_mounted()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     uint64_t total = 0, free_space = 0;
     st7735_bus_lock();
     esp_err_t ret = esp_vfs_fat_info(SD_MOUNT_POINT, &total, &free_space);
     st7735_bus_unlock();
-    if (ret == ESP_OK) {
-        if (total_bytes != NULL) {
-            *total_bytes = total;
-        }
-        if (free_bytes != NULL) {
-            *free_bytes = free_space;
-        }
+    if (ret != ESP_OK) {
+        s_last_err = ret;
+        return ret;
+    }
+    if (total_bytes != NULL) {
+        *total_bytes = total;
+    }
+    if (free_bytes != NULL) {
+        *free_bytes = free_space;
     }
     return ret;
 }
@@ -150,21 +236,35 @@ int rom_list_scan(rom_list_t *list)
         return -1;
     }
     memset(list, 0, sizeof(*list));
+    if (!sd_card_is_mounted()) {
+        return -1;
+    }
 
     st7735_bus_lock();
-    (void)mkdir(SD_MOUNT_POINT "/roms", 0775);
+    errno = 0;
+    if (mkdir(SD_MOUNT_POINT "/roms", 0775) != 0 && errno != EEXIST) {
+        ESP_LOGW(TAG, "mkdir %s/roms: %s", SD_MOUNT_POINT, strerror(errno));
+    }
     (void)mkdir(SD_MOUNT_POINT "/saves", 0775);
 
     const char *dir_path = SD_MOUNT_POINT "/roms";
+    errno = 0;
     DIR *dir = opendir(dir_path);
     if (dir == NULL) {
-        ESP_LOGE(TAG, "cannot open %s", dir_path);
+        ESP_LOGE(TAG, "cannot open %s: %s", dir_path, strerror(errno));
+        int err = errno;
         st7735_bus_unlock();
+        if (err != ENOENT) {
+            sd_card_note_io_failure("ROM scan");
+        }
         return -1;
     }
 
     struct dirent *de;
+    bool read_error = false;
+    errno = 0;
     while ((de = readdir(dir)) != NULL) {
+        errno = 0;
         if (de->d_name[0] == '.') {
             continue;
         }
@@ -187,8 +287,16 @@ int rom_list_scan(rom_list_t *list)
             e->size = size;
         }
     }
+    if (errno != 0) {
+        read_error = true;
+        ESP_LOGE(TAG, "reading %s: %s", dir_path, strerror(errno));
+    }
     closedir(dir);
     st7735_bus_unlock();
+    if (read_error) {
+        sd_card_note_io_failure("ROM directory read");
+        return -1;
+    }
 
     qsort(list->items, (size_t)list->count, sizeof(list->items[0]), rom_compare);
 

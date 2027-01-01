@@ -31,7 +31,8 @@ bool screenshot_save_bmp(const uint16_t *pixels, int width, int height,
                          char *err, size_t err_len);
 
 /* Scan /sdcard/screenshots for .bmp files, newest first. Returns the number
- * stored (0..MAX_SCREENSHOTS) or -1 if the SD card is not mounted. */
+ * stored (0..MAX_SCREENSHOTS) or -1 if the SD card is not mounted or the
+ * directory cannot be read. */
 int screenshot_scan(screenshot_list_t *list);
 
 /* Decode an uncompressed 24-bit BMP from /sdcard/screenshots into host-order
