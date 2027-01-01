@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "lwip/ip4_addr.h"
@@ -61,6 +62,116 @@ static void ensure_lock(void)
     if (s_status_lock == NULL) {
         s_status_lock = xSemaphoreCreateMutex();
     }
+}
+
+#define WIFI_NVS_NS "netcfg"
+#define WIFI_NVS_KEY_SSID "ssid"
+#define WIFI_NVS_KEY_PASS "pass"
+
+/* Resolve the station credentials: runtime settings saved in NVS take
+ * precedence over the optional build-time Kconfig defaults. */
+static bool load_sta_config(char *ssid, size_t ssid_len, char *pass,
+                            size_t pass_len, bool *from_nvs)
+{
+    if (ssid == NULL || ssid_len == 0) {
+        return false;
+    }
+    ssid[0] = '\0';
+    if (pass != NULL && pass_len > 0) {
+        pass[0] = '\0';
+    }
+    if (from_nvs != NULL) {
+        *from_nvs = false;
+    }
+    bool have = false;
+    nvs_handle_t h;
+    if (nvs_open(WIFI_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = ssid_len;
+        if (nvs_get_str(h, WIFI_NVS_KEY_SSID, ssid, &len) == ESP_OK &&
+            ssid[0] != '\0') {
+            if (pass != NULL && pass_len > 0) {
+                size_t plen = pass_len;
+                if (nvs_get_str(h, WIFI_NVS_KEY_PASS, pass, &plen) != ESP_OK) {
+                    pass[0] = '\0';
+                }
+            }
+            have = true;
+            if (from_nvs != NULL) {
+                *from_nvs = true;
+            }
+        }
+        nvs_close(h);
+    }
+    if (!have && BOARD_WIFI_STA_SSID[0] != '\0') {
+        snprintf(ssid, ssid_len, "%s", BOARD_WIFI_STA_SSID);
+        if (pass != NULL && pass_len > 0) {
+            snprintf(pass, pass_len, "%s", BOARD_WIFI_STA_PASS);
+        }
+        have = true;
+    }
+    if (!have) {
+        ssid[0] = '\0';
+        if (pass != NULL && pass_len > 0) {
+            pass[0] = '\0';
+        }
+    }
+    return have;
+}
+
+bool wifi_portal_has_sta_config(void)
+{
+    char ssid[33], pass[65];
+    return load_sta_config(ssid, sizeof(ssid), pass, sizeof(pass), NULL);
+}
+
+static bool save_sta_config(const char *ssid, const char *pass,
+                            char *err, size_t err_len)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) {
+        snprintf(err, err_len, "NVS open failed");
+        return false;
+    }
+    if (ssid == NULL || ssid[0] == '\0') {
+        (void)nvs_erase_key(h, WIFI_NVS_KEY_SSID);
+        (void)nvs_erase_key(h, WIFI_NVS_KEY_PASS);
+        e = nvs_commit(h);
+    } else {
+        size_t slen = strlen(ssid);
+        size_t plen = pass != NULL ? strlen(pass) : 0;
+        if (slen > 32) {
+            nvs_close(h);
+            snprintf(err, err_len, "SSID must be 1-32 bytes");
+            return false;
+        }
+        if (plen > 0 && (plen < 8 || plen > 64)) {
+            nvs_close(h);
+            snprintf(err, err_len, "Password must be 8-64 chars");
+            return false;
+        }
+        e = nvs_set_str(h, WIFI_NVS_KEY_SSID, ssid);
+        if (e == ESP_OK) {
+            if (plen > 0) {
+                e = nvs_set_str(h, WIFI_NVS_KEY_PASS, pass);
+            } else {
+                esp_err_t ee = nvs_erase_key(h, WIFI_NVS_KEY_PASS);
+                if (ee == ESP_ERR_NVS_NOT_FOUND) {
+                    ee = ESP_OK;
+                }
+                e = ee;
+            }
+        }
+        if (e == ESP_OK) {
+            e = nvs_commit(h);
+        }
+    }
+    nvs_close(h);
+    if (e != ESP_OK) {
+        snprintf(err, err_len, "NVS save failed");
+        return false;
+    }
+    return true;
 }
 
 static void status_set_message(bool ok, const char *fmt, ...)
@@ -443,6 +554,8 @@ static const char s_index_html[] =
 ".card{background:#1b2230;border:1px solid #2c374b;border-radius:10px;padding:14px;margin-bottom:14px}\n"
 ".row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}\n"
 "input[type=file]{color:#e8eef7;max-width:100%}\n"
+"input[type=text],input[type=password]{background:#0c1018;color:#e8eef7;border:1px solid #2c374b;border-radius:6px;padding:8px;font-size:.95rem;min-width:150px}\n"
+"#wmsg{min-height:1.2em;color:#ffd166;font-size:.9rem}\n"
 "button{background:#2f7de1;color:#fff;border:0;border-radius:7px;padding:9px 14px;font-size:.95rem;cursor:pointer}\n"
 "button.del{background:#8a2b35;padding:5px 9px;font-size:.8rem}\n"
 "button.alt{background:#1f5f8f}\n"
@@ -458,6 +571,10 @@ static const char s_index_html[] =
 "</style></head><body>\n"
 "<h1>Retro Station OS</h1>\n"
 "<div class=card id=status>Loading...</div>\n"
+"<div class=card><h2>Station WiFi</h2>\n"
+"<div class=muted>Join a 2.4 GHz network so Core Manager can sync the core catalog. Credentials are saved on this device. Leave password blank for an open network.</div>\n"
+"<div class=row><input type=text id=wssid placeholder=\"WiFi name (SSID)\" maxlength=32><input type=password id=wpass placeholder=\"Password\" maxlength=64><button id=wsave onclick=saveWifi()>Save WiFi</button></div>\n"
+"<div id=wmsg></div></div>\n"
 "<div class=card><h2>Upload game ROM</h2>\n"
 "<div class=muted>Supports .gba, .gb and .gbc. Uploads go to the microSD card when mounted, otherwise GBA ROMs go to internal flash. Only one flash game fits.</div>\n"
 "<div class=row><input type=file id=file accept=\".gba,.gb,.gbc\" multiple>\n"
@@ -531,7 +648,12 @@ static const char s_index_html[] =
 "try{const r=await fetch('/api/cores/check-updates',{method:'POST'});const j=await r.json();\n"
 "$('cmsg').textContent=j.ok?j.message:('Error: '+(j.error||j.message||'sync failed'));refreshCores()}\n"
 "catch(e){$('cmsg').textContent='Error: '+e}$('upd').disabled=false;refresh()}\n"
-"refresh();refreshCores();\n"
+"async function loadWifi(){try{const j=await getj('/api/wifi');if(j.configured){$('wssid').value=j.ssid;$('wmsg').textContent='Saved network: '+j.ssid+' ('+j.source+')'}else{$('wmsg').textContent='No station WiFi configured'}}catch(e){$('wmsg').textContent='Cannot read WiFi settings'}}\n"
+"async function saveWifi(){const ssid=$('wssid').value;const pass=$('wpass').value;$('wmsg').textContent='Saving...';\n"
+"try{const body='ssid='+encodeURIComponent(ssid)+'&pass='+encodeURIComponent(pass);\n"
+"const r=await fetch('/api/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const j=await r.json();\n"
+"$('wmsg').textContent=j.ok?j.message:('Error: '+(j.error||'save failed'));if(j.ok){$('wpass').value=''}}catch(e){$('wmsg').textContent='Error: '+e}}\n"
+"refresh();refreshCores();loadWifi();\n"
 "setInterval(()=>{getj('/api/status').then(s=>{if(s.uploading){\n"
 "if(s.filename.indexOf('Core')>=0||s.filename.indexOf('.zip')>=0)$('cmsg').textContent=s.filename+' '+s.pct+'%';\n"
 "else $('msg').textContent='Uploading '+s.filename+' '+s.pct+'%';}}).catch(()=>{})},800);\n"
@@ -806,6 +928,105 @@ static bool decode_query_simple(const char *raw, char *out, size_t out_len)
     }
     out[o] = '\0';
     return o > 0;
+}
+
+static esp_err_t wifi_get_handler(httpd_req_t *req)
+{
+    char ssid[33], pass[65];
+    bool from_nvs = false;
+    bool configured = load_sta_config(ssid, sizeof(ssid), pass,
+                                      sizeof(pass), &from_nvs);
+    char esc_ssid[140];
+    json_escape(configured ? ssid : "", esc_ssid, sizeof(esc_ssid));
+    char resp[256];
+    snprintf(resp, sizeof(resp),
+             "{\"ok\":true,\"configured\":%s,\"ssid\":\"%s\",\"source\":\"%s\"}",
+             configured ? "true" : "false", esc_ssid,
+             configured ? (from_nvs ? "nvs" : "build") : "none");
+    return send_json(req, "200 OK", resp);
+}
+
+static esp_err_t wifi_post_handler(httpd_req_t *req)
+{
+    char body[512];
+    int len = (int)req->content_len;
+    if (len <= 0 || len >= (int)sizeof(body)) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Invalid WiFi form\"}");
+    }
+    int got = 0;
+    while (got < len) {
+        int n = httpd_req_recv(req, body + got, len - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            return send_json(req, "400 Bad Request",
+                             "{\"ok\":false,\"error\":\"Incomplete body\"}");
+        }
+        got += n;
+    }
+    body[got] = '\0';
+
+    char raw_ssid[200] = "";
+    char raw_pass[200] = "";
+    char *p = body;
+    while (p != NULL && *p != '\0') {
+        char *amp = strchr(p, '&');
+        if (amp != NULL) {
+            *amp = '\0';
+        }
+        if (strncmp(p, "ssid=", 5) == 0) {
+            snprintf(raw_ssid, sizeof(raw_ssid), "%s", p + 5);
+        } else if (strncmp(p, "pass=", 5) == 0) {
+            snprintf(raw_pass, sizeof(raw_pass), "%s", p + 5);
+        }
+        if (amp == NULL) {
+            break;
+        }
+        p = amp + 1;
+    }
+
+    char ssid[96];
+    char pass[96];
+    if (raw_ssid[0] == '\0') {
+        ssid[0] = '\0';
+    } else if (!decode_query_simple(raw_ssid, ssid, sizeof(ssid))) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Invalid SSID\"}");
+    }
+    if (raw_pass[0] == '\0') {
+        pass[0] = '\0';
+    } else if (!decode_query_simple(raw_pass, pass, sizeof(pass))) {
+        return send_json(req, "400 Bad Request",
+                         "{\"ok\":false,\"error\":\"Invalid password\"}");
+    }
+
+    char err[80] = "";
+    if (!save_sta_config(ssid, pass, err, sizeof(err))) {
+        char eerr[140], resp[256];
+        json_escape(err, eerr, sizeof(eerr));
+        snprintf(resp, sizeof(resp),
+                 "{\"ok\":false,\"error\":\"%s\"}", eerr);
+        return send_json(req, "400 Bad Request", resp);
+    }
+
+    char msg[120];
+    if (ssid[0] != '\0') {
+        snprintf(msg, sizeof(msg), "Saved WiFi %.40s. Exit and Sync", ssid);
+    } else {
+        snprintf(msg, sizeof(msg), "Cleared saved WiFi settings");
+    }
+    status_set_message(true, "%s", msg);
+    status_bump_generation();
+
+    char essid[140], emsg[180], resp[400];
+    json_escape(ssid, essid, sizeof(essid));
+    json_escape(msg, emsg, sizeof(emsg));
+    snprintf(resp, sizeof(resp),
+             "{\"ok\":true,\"configured\":%s,\"ssid\":\"%s\",\"message\":\"%s\"}",
+             ssid[0] != '\0' ? "true" : "false", essid, emsg);
+    return send_json(req, "200 OK", resp);
 }
 
 static esp_err_t cores_get_handler(httpd_req_t *req)
@@ -1183,6 +1404,8 @@ static const httpd_uri_t s_uris[] = {
     { .uri = "/api/cores/upload", .method = HTTP_POST, .handler = cores_upload_post_handler },
     { .uri = "/api/cores/delete", .method = HTTP_POST, .handler = cores_delete_post_handler },
     { .uri = "/api/cores/check-updates", .method = HTTP_POST, .handler = cores_updates_post_handler },
+    { .uri = "/api/wifi", .method = HTTP_GET, .handler = wifi_get_handler },
+    { .uri = "/api/wifi", .method = HTTP_POST, .handler = wifi_post_handler },
 };
 
 static void wifi_event_handler(void *arg, esp_event_base_t base,
@@ -1223,12 +1446,14 @@ static bool start_httpd(void)
     return true;
 }
 
-static bool try_connect_sta(char *ip_out, size_t ip_len)
+static bool try_connect_sta(const char *ssid, const char *pass,
+                            char *ip_out, size_t ip_len)
 {
-    const char *ssid = BOARD_WIFI_STA_SSID;
-    const char *pass = BOARD_WIFI_STA_PASS;
     if (ssid == NULL || ssid[0] == '\0') {
         return false;
+    }
+    if (pass == NULL) {
+        pass = "";
     }
     if (s_got_ip_sem == NULL) {
         s_got_ip_sem = xSemaphoreCreateBinary();
@@ -1248,7 +1473,11 @@ static bool try_connect_sta(char *ip_out, size_t ip_len)
     }
 
     wifi_config_t wc = {0};
-    snprintf((char *)wc.sta.ssid, sizeof(wc.sta.ssid), "%s", ssid);
+    size_t ssid_len = strlen(ssid);
+    if (ssid_len > sizeof(wc.sta.ssid)) {
+        ssid_len = sizeof(wc.sta.ssid);
+    }
+    memcpy(wc.sta.ssid, ssid, ssid_len);
     size_t pass_len = strlen(pass);
     if (pass_len >= 8 && pass_len < sizeof(wc.sta.password)) {
         memcpy(wc.sta.password, pass, pass_len);
@@ -1341,10 +1570,14 @@ bool wifi_portal_start(bool sd_present)
     const char *display_pass = BOARD_WIFI_AP_PASS;
     bool sta_mode = false;
 
-    if (BOARD_WIFI_STA_SSID[0] != '\0') {
-        sta_mode = try_connect_sta(ip_str, sizeof(ip_str));
+    char sta_ssid[33];
+    char sta_pass[65];
+    if (load_sta_config(sta_ssid, sizeof(sta_ssid), sta_pass,
+                        sizeof(sta_pass), NULL)) {
+        sta_mode = try_connect_sta(sta_ssid, sta_pass, ip_str,
+                                   sizeof(ip_str));
         if (sta_mode) {
-            display_ssid = BOARD_WIFI_STA_SSID;
+            display_ssid = sta_ssid;
             display_pass = "";
         } else {
             ESP_LOGW(TAG, "station join failed, falling back to SoftAP");

@@ -1,6 +1,6 @@
 {
   "name": "ESP32-S3 Retro Handheld (4.0\" ST7796S 480x320 Touch)",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "builds": [
     {
       "chipFamily": "ESP32-S3",

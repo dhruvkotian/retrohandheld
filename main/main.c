@@ -1684,6 +1684,12 @@ static void core_manager_sync(void)
         draw_cores_screen();
         return;
     }
+    if (!wifi_portal_has_sta_config()) {
+        snprintf(s_core_msg, sizeof(s_core_msg),
+                 "Set WiFi in portal first");
+        draw_cores_screen();
+        return;
+    }
     draw_core_progress_screen("SYNCING CORES", "Starting WiFi...", 2);
     if (!wifi_portal_start(true)) {
         snprintf(s_core_msg, sizeof(s_core_msg), "WiFi start failed");
@@ -1694,8 +1700,7 @@ static void core_manager_sync(void)
     wifi_portal_get_status(&st);
     if (!st.sta) {
         wifi_portal_stop();
-        snprintf(s_core_msg, sizeof(s_core_msg),
-                 "Station WiFi required for sync");
+        snprintf(s_core_msg, sizeof(s_core_msg), "WiFi join failed");
         draw_cores_screen();
         return;
     }

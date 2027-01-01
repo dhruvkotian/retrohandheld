@@ -38,6 +38,10 @@ void wifi_portal_stop(void);
 
 bool wifi_portal_is_active(void);
 
+/* True when station credentials are available from NVS or the build-time
+ * Kconfig defaults (used by Core Manager to explain a sync failure). */
+bool wifi_portal_has_sta_config(void);
+
 /* Snapshot the portal state for the on-device status screen. */
 void wifi_portal_get_status(wifi_portal_status_t *out);
 

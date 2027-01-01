@@ -84,13 +84,19 @@ packages under `/sdcard/cores/inbox/`:
 - **Delete / uninstall** installed or inbox packages
 - **Sync** with the remote catalog (`registry.json` + `.core.zip` assets) over
   station WiFi; downloads are verified by SHA-256 and size and installed
-  atomically
+  atomically. Before the first sync, open the portal from **Game Library →
+  WiFi**, enter your 2.4 GHz network in the **Station WiFi** card, then return
+  to **Core Manager → Sync**
 - Toggle the optional on-screen touch gamepad per installed core
 
 The portal at <http://192.168.4.1/> also exposes core package management:
 upload `.core.zip` files to install immediately, list/delete cores, and trigger
-a catalog update check. The prebuilt Peanut-GB package is staged under
-`docs/cores/` and served alongside the web installer.
+a catalog update check. The **Station WiFi** card saves SSID/password to NVS
+(`netcfg/ssid`, `netcfg/pass`) so you do not need to rebuild firmware for a new
+network; leaving the SSID blank clears the saved network. The published catalog
+currently contains the Peanut-GB package (plus the built-in GBA core); the
+prebuilt package is staged under `docs/cores/` and served alongside the web
+installer.
 
 ### WiFi uploader
 
@@ -102,11 +108,13 @@ The device runs an HTTP upload portal:
 **SoftAP mode (prebuilt firmware):** join the WiFi network `ESP32-GBA`
 (password `retrohandheld`) and open <http://192.168.4.1/>.
 
-**Station mode (build from source):** set a 2.4 GHz SSID/password under
-`menuconfig → Retro Handheld board configuration` (or in `sdkconfig`). The
-device joins your normal network first and serves the portal on the assigned
-IP; if association fails it falls back to `ESP32-GBA`. ESP32-S3 supports
-2.4 GHz only, so use the 2.4 GHz SSID even if your laptop is on 5 GHz.
+**Station mode:** open the portal over `ESP32-GBA`, use the **Station WiFi**
+card to save your 2.4 GHz SSID/password on the device, then exit the portal.
+Core Manager → Sync joins that network directly. You can also set build-time
+defaults under `menuconfig → Retro Handheld board configuration` (or in
+`sdkconfig`); runtime NVS credentials take precedence. If association fails the
+device falls back to `ESP32-GBA`. ESP32-S3 supports 2.4 GHz only, so use the
+2.4 GHz SSID even if your laptop is on 5 GHz.
 
 Uploads go to `/roms/` on the SD card when mounted, otherwise they stream
 directly into the internal flash ROM partition (one ROM at a time; uploading
@@ -232,7 +240,8 @@ display controller (ST7735/ST7796S), SPI pins and clock, LCD CS/DC/RST/
 backlight/rotation/BGR/invert, SD CS, all ten button pins, touch pins and
 calibration flags, audio output device and I2S/I2C/PA pins, and SoftAP/STA
 WiFi credentials. Prebuilt images contain no WiFi credentials and leave audio
-at `None`; station mode and audio hardware are opt-in at build time.
+at `None`; station WiFi can be configured at runtime through the portal, and
+audio hardware is opt-in at build time.
 
 ### Regenerate release firmware
 
