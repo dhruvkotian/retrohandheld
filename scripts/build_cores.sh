@@ -25,15 +25,21 @@ CFLAGS=(
     -Os -ffreestanding -fno-builtin -fno-stack-protector
     -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions
     -fPIE -mlongcalls -mtext-section-literals
+    -ffunction-sections -fdata-sections
+    -I"$SDK/include"
+)
+CXXFLAGS=(
+    -Os -ffreestanding -fno-builtin -fno-stack-protector
+    -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-rtti
+    -fPIE -mlongcalls -mtext-section-literals
+    -ffunction-sections -fdata-sections
+    -include assert.h
     -I"$SDK/include"
 )
 LDFLAGS=(
-    -nostdlib -pie -Wl,-z,notext
+    -nostdlib -pie -Wl,-z,notext -Wl,--gc-sections
     -Wl,-T,"$SDK/core.ld"
 )
-
-xtensa-esp32s3-elf-gcc "${CFLAGS[@]}" -c "$SDK/core_stubs.c" \
-    -o "$BUILD_DIR/core_stubs.o"
 
 shopt -s nullglob
 core_dirs=("$ROOT"/core_sdk/cores/*)
@@ -47,25 +53,71 @@ for dir in "${core_dirs[@]}"; do
     [ -f "$dir/manifest.json" ] || continue
     id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' \
         "$dir/manifest.json")"
-    src="$dir/core_main.c"
-    if [ ! -f "$src" ]; then
-        echo "error: $dir has manifest.json but no core_main.c" >&2
-        exit 1
-    fi
     out="$BUILD_DIR/$id"
-    mkdir -p "$out"
-    echo "==> Building core $id"
-    xtensa-esp32s3-elf-gcc "${CFLAGS[@]}" -I"$dir" -c "$src" \
-        -o "$out/core_main.o"
+    rm -rf "$out"
+    mkdir -p "$out/obj"
+
+    heap=524288
+    if [ -f "$dir/heap.txt" ]; then
+        heap="$(tr -d '[:space:]' < "$dir/heap.txt")"
+    fi
+    xtensa-esp32s3-elf-gcc "${CFLAGS[@]}" -DCORE_HEAP_SIZE="${heap}u" \
+        -c "$SDK/core_stubs.c" -o "$out/core_stubs.o"
+
+    if [ -f "$dir/sources.txt" ]; then
+        mapfile -t sources < <(grep -v '^[[:space:]]*$' "$dir/sources.txt")
+    else
+        sources=("core_main.c")
+    fi
+    extra_cflags=()
+    if [ -f "$dir/cflags.txt" ]; then
+        mapfile -t extra_cflags < <(grep -v '^[[:space:]]*$' "$dir/cflags.txt")
+    fi
+
+    echo "==> Building core $id (${#sources[@]} source file(s), heap $heap)"
+    objects=()
+    for src in "${sources[@]}"; do
+        full="$dir/$src"
+        if [ ! -f "$full" ]; then
+            echo "error: missing source $full" >&2
+            exit 1
+        fi
+        obj="$out/obj/$(echo "$src" | tr '/.' '__').o"
+        case "$src" in
+            *.cpp|*.cc)
+                xtensa-esp32s3-elf-g++ "${CXXFLAGS[@]}" "${extra_cflags[@]}" \
+                    -I"$dir" -I"$dir/emucore" -I"$dir/common" -I"$dir/gui" \
+                    -c "$full" -o "$obj"
+                ;;
+            *)
+                xtensa-esp32s3-elf-gcc "${CFLAGS[@]}" "${extra_cflags[@]}" \
+                    -I"$dir" -I"$dir/emucore" -I"$dir/common" -I"$dir/gui" \
+                    -c "$full" -o "$obj"
+                ;;
+        esac
+        objects+=("$obj")
+    done
+    has_cpp=0
+    for src in "${sources[@]}"; do
+        case "$src" in
+            *.cpp|*.cc) has_cpp=1 ;;
+        esac
+    done
+    extra_objs=()
+    if [ "$has_cpp" -eq 1 ]; then
+        xtensa-esp32s3-elf-g++ "${CXXFLAGS[@]}" "${extra_cflags[@]}" \
+            -c "$SDK/core_cpp_stubs.cpp" -o "$out/core_cpp_stubs.o"
+        extra_objs+=("$out/core_cpp_stubs.o")
+    fi
     xtensa-esp32s3-elf-gcc "${LDFLAGS[@]}" \
-        "$out/core_main.o" "$BUILD_DIR/core_stubs.o" \
-        -o "$out/core.bin"
+        "${objects[@]}" "$out/core_stubs.o" "${extra_objs[@]}" -lgcc -o "$out/core.bin"
     undef="$(xtensa-esp32s3-elf-nm -u "$out/core.bin" || true)"
     if [ -n "$undef" ]; then
         echo "error: core $id has unresolved symbols:" >&2
         echo "$undef" >&2
         exit 1
     fi
+    python3 "$ROOT/scripts/check_core_elf.py" "$out/core.bin"
     size="$(stat -c '%s' "$out/core.bin")"
     echo "    core.bin: $size bytes"
     built_ids+=("$id")
@@ -106,6 +158,8 @@ for cdir in dirs:
             add_bytes("manifest.json", f.read())
         add_bytes("core.bin", core_bytes)
         lic = os.path.join(cdir, "LICENSE")
+        if not os.path.exists(lic):
+            lic = os.path.join(cdir, "COPYING")
         if os.path.exists(lic):
             with open(lic, "rb") as f:
                 add_bytes("LICENSE", f.read())

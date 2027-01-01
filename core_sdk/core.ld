@@ -20,10 +20,9 @@ SECTIONS
     . = 0;
     .text : ALIGN(4)
     {
-        *(.text.retro_core_entry)
-        *(.text .text.*)
-        *(.literal .literal.*)
-        *(.lit .lit.*)
+        /* Keep each input file's literal pool directly before its code so
+         * l32r (backward-only 256 KiB range) can always reach it. */
+        *(.literal .literal.* .lit .lit.* .text .text.*)
     } :text
 
     . = ALIGN(65536);

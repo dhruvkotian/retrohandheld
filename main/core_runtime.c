@@ -22,7 +22,7 @@
 #include "sd_card.h"
 #include "st7735.h"
 #include "touch.h"
-#include "retro_core_abi.h"
+#include "../core_sdk/include/retro_core_abi.h"
 
 static const char *TAG = "corert";
 

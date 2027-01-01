@@ -1,0 +1,250 @@
+#ifndef CORE_STRING_HPP
+#define CORE_STRING_HPP
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <new>
+#include <utility>
+
+namespace std {
+
+class string {
+public:
+    typedef size_t size_type;
+    typedef char value_type;
+    typedef char *iterator;
+    typedef const char *const_iterator;
+    static constexpr size_type npos = static_cast<size_type>(-1);
+
+    string() : _data(0), _size(0), _cap(0) { init(0, 0, 0); }
+    string(const char *s) : _data(0), _size(0), _cap(0)
+    {
+        size_t n = s ? strlen(s) : 0;
+        init(s, n, n);
+    }
+    string(const char *s, size_type n) : _data(0), _size(0), _cap(0)
+    {
+        init(s, n, n);
+    }
+    string(const string &s) : _data(0), _size(0), _cap(0)
+    {
+        init(s._data, s._size, s._size);
+    }
+    string(size_type n, char c) : _data(0), _size(0), _cap(0)
+    {
+        reserve(n);
+        for (size_type i = 0; i < n; i++) _data[i] = c;
+        _size = n;
+        _data[_size] = 0;
+    }
+    ~string() { if (_data) free(_data); }
+
+    string &operator=(const string &s)
+    {
+        if (this != &s) assign(s._data, s._size);
+        return *this;
+    }
+    string &operator=(const char *s)
+    {
+        assign(s, s ? strlen(s) : 0);
+        return *this;
+    }
+
+    const char *c_str() const { return _data ? _data : ""; }
+    const char *data() const { return c_str(); }
+    char *data() { return _data; }
+    size_type size() const { return _size; }
+    size_type length() const { return _size; }
+    bool empty() const { return _size == 0; }
+    void clear() { _size = 0; if (_data) _data[0] = 0; }
+
+    void reserve(size_type n)
+    {
+        if (n + 1 > _cap) realloc_to(n + 1 > _size * 2 + 16 ? n + 1 : _size * 2 + 16, _size);
+    }
+    void resize(size_type n, char c = 0)
+    {
+        if (n > _size) {
+            reserve(n);
+            for (size_type i = _size; i < n; i++) _data[i] = c;
+        }
+        _size = n;
+        if (!_data) init(0, 0, 0);
+        _data[_size] = 0;
+    }
+    void push_back(char c)
+    {
+        if (_size + 1 >= _cap) realloc_to(_cap ? _cap * 2 : 16, _size);
+        _data[_size++] = c;
+        _data[_size] = 0;
+    }
+    string &append(const char *s) { return append(s, s ? strlen(s) : 0); }
+    string &append(const char *s, size_type n)
+    {
+        if (n == 0) return *this;
+        if (!_data) init(0, 0, 0);
+        if (_size + n + 1 > _cap) realloc_to(_size + n + 1 > _cap * 2 ? _size + n + 1 : _cap * 2, _size);
+        memcpy(_data + _size, s, n);
+        _size += n;
+        _data[_size] = 0;
+        return *this;
+    }
+    string &append(const string &s)
+    {
+        if (this == &s) {
+            string tmp(s);
+            return append(tmp._data, tmp._size);
+        }
+        return append(s._data, s._size);
+    }
+    string &operator+=(const char *s) { return append(s); }
+    string &operator+=(const string &s) { return append(s); }
+    string &operator+=(char c) { push_back(c); return *this; }
+
+    string substr(size_type pos = 0, size_type count = npos) const
+    {
+        if (pos > _size) return string();
+        size_type n = _size - pos;
+        if (count < n) n = count;
+        return string(c_str() + pos, n);
+    }
+
+    size_type find_first_not_of(char c, size_type pos = 0) const
+    {
+        for (size_type i = pos; i < _size; i++) if (_data[i] != c) return i;
+        return npos;
+    }
+    size_type find_last_not_of(char c, size_type pos = npos) const
+    {
+        if (_size == 0) return npos;
+        size_type i = (pos >= _size) ? _size - 1 : pos;
+        for (;;) {
+            if (_data[i] != c) return i;
+            if (i == 0) break;
+            i--;
+        }
+        return npos;
+    }
+    size_type find(const char *s, size_type pos = 0) const
+    {
+        if (!s) return npos;
+        size_type n = strlen(s);
+        if (n == 0) return pos <= _size ? pos : npos;
+        if (pos > _size || n > _size - pos) return npos;
+        for (size_type i = pos; i + n <= _size; i++)
+            if (memcmp(_data + i, s, n) == 0) return i;
+        return npos;
+    }
+    size_type find(const string &s, size_type pos = 0) const
+    {
+        return find(s.c_str(), pos);
+    }
+    size_type find(char c, size_type pos = 0) const
+    {
+        for (size_type i = pos; i < _size; i++) if (_data[i] == c) return i;
+        return npos;
+    }
+
+    int compare(size_type pos, size_type count, const char *s) const
+    {
+        if (!s) s = "";
+        size_type slen = strlen(s);
+        if (pos > _size) return -1;
+        size_type n = _size - pos;
+        if (count < n) n = count;
+        size_type m = n < slen ? n : slen;
+        int r = m ? memcmp(c_str() + pos, s, m) : 0;
+        if (r != 0) return r;
+        if (n < slen) return -1;
+        if (n > slen) return 1;
+        return 0;
+    }
+    int compare(size_type pos, size_type count, const string &s) const
+    {
+        return compare(pos, count, s.c_str());
+    }
+    int compare(const char *s) const { return compare(0, npos, s); }
+    int compare(const string &s) const { return compare(0, npos, s.c_str()); }
+
+    char &operator[](size_type i) { return _data[i]; }
+    const char &operator[](size_type i) const { return _data[i]; }
+
+    iterator begin() { return _data; }
+    iterator end() { return _data + _size; }
+    const_iterator begin() const { return c_str(); }
+    const_iterator end() const { return c_str() + _size; }
+
+private:
+    char *_data;
+    size_type _size;
+    size_type _cap;
+
+    void init(const char *s, size_type n, size_type)
+    {
+        _cap = n + 1 > 16 ? n + 1 : 16;
+        _data = static_cast<char *>(malloc(_cap));
+        if (!_data) abort();
+        _size = n;
+        if (n && s) memcpy(_data, s, n);
+        _data[_size] = 0;
+    }
+    void assign(const char *s, size_type n)
+    {
+        if (!_data) {
+            init(s, n, n);
+            return;
+        }
+        if (n + 1 > _cap) realloc_to(n + 1 > _cap * 2 ? n + 1 : _cap * 2, 0);
+        if (n && s) memmove(_data, s, n);
+        _size = n;
+        _data[_size] = 0;
+    }
+    void realloc_to(size_type new_cap, size_type copy_len)
+    {
+        if (new_cap < _size + 1) new_cap = _size + 1;
+        char *nd = static_cast<char *>(malloc(new_cap));
+        if (!nd) abort();
+        size_type n = copy_len < _size ? copy_len : _size;
+        if (n && _data) memcpy(nd, _data, n);
+        nd[n] = 0;
+        if (_data) free(_data);
+        _data = nd;
+        _cap = new_cap;
+    }
+};
+
+inline string operator+(const string &a, const string &b)
+{
+    string r(a);
+    r.append(b);
+    return r;
+}
+inline string operator+(const string &a, const char *b)
+{
+    string r(a);
+    r.append(b);
+    return r;
+}
+inline string operator+(const char *a, const string &b)
+{
+    string r(a ? a : "");
+    r.append(b);
+    return r;
+}
+inline string operator+(const string &a, char b)
+{
+    string r(a);
+    r.push_back(b);
+    return r;
+}
+inline bool operator==(const string &a, const string &b) { return a.compare(b) == 0; }
+inline bool operator!=(const string &a, const string &b) { return a.compare(b) != 0; }
+inline bool operator<(const string &a, const string &b) { return a.compare(b) < 0; }
+inline bool operator>(const string &a, const string &b) { return a.compare(b) > 0; }
+inline bool operator==(const string &a, const char *b) { return a.compare(b) == 0; }
+inline bool operator!=(const string &a, const char *b) { return a.compare(b) != 0; }
+inline bool operator==(const char *a, const string &b) { return b.compare(a) == 0; }
+inline bool operator!=(const char *a, const string &b) { return b.compare(a) != 0; }
+
+} // namespace std
+#endif

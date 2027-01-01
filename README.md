@@ -5,9 +5,9 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 
 - Prebuilt firmware for two board profiles
 - Browser web flasher (ESP Web Tools) and one-command `esptool` script
-- Main menu with Game Library, Core Manager, Settings (volume and brightness), and Gallery
+- Main menu with Game Library, Core Manager, Settings (volume, brightness, and WiFi), and Gallery
 - Modular loadable emulator cores: freestanding PIE cores execute from PSRAM through a stable host ABI, with installable `.core.zip` packages from SD or a remote catalog
-- Built-in GBA core plus external Game Boy / Game Boy Color (Peanut-GB) core
+- Built-in GBA core plus installable Game Boy / Game Boy Color (Peanut-GB), NES (Nofrendo), Sega Master System / Game Gear / SG-1000 (SMS Plus), and Atari 2600 (Stella) cores
 - Screenshot capture from the in-game pause menu to `/screenshots/` on SD
 - ROM browser with menu/detail screens and launch preview
 - Save files, save states, cheats, latched fast-forward, in-game pause menu
@@ -65,13 +65,16 @@ esptool.py --chip esp32s3 write_flash --flash_mode dio --flash_freq 80m --flash_
 
 ### ROMs from microSD
 
-Format a card as FAT32 and place ROMs in `/roms/` (`.gba`, `.gb`, or `.gbc`).
-GBA ROMs use the built-in core. Game Boy / Game Boy Color ROMs use the
-loadable Peanut-GB core, which runs as a DMG (original Game Boy) emulator:
-`.gbc` carts play in DMG compatibility mode without CGB color/speed modes.
-Saves go to `/saves/` (`<rom>.sav` for GBA, `<rom>.<core_id>.sav` for
-external cores), save states to `/states/`, optional cheat files to
-`/cheats/*.cht`, and screenshots to `/screenshots/*.bmp`.
+Format a card as FAT32 and place ROMs in `/roms/` (`.gba`, `.gb`, `.gbc`,
+`.nes`, `.sms`, `.gg`, `.sg`, `.a26`, or `.bin`). GBA ROMs use the built-in
+core. Other systems use the matching loadable core, installed from the Core
+Manager catalog (for example Peanut-GB for `.gb`/`.gbc`, Nofrendo for `.nes`,
+SMS Plus for `.sms`/`.gg`/`.sg`, and Stella for `.a26`/`.bin`). The Peanut-GB
+core runs Game Boy Color carts in DMG compatibility mode without CGB
+color/speed modes. Saves go to `/saves/` (`<rom>.sav` for GBA,
+`<rom>.<core_id>.sav` for external cores), save states to `/states/`,
+optional cheat files to `/cheats/*.cht`, and screenshots to
+`/screenshots/*.bmp`.
 
 ### Core Manager
 
@@ -84,9 +87,10 @@ packages under `/sdcard/cores/inbox/`:
 - **Delete / uninstall** installed or inbox packages
 - **Sync** with the remote catalog (`registry.json` + `.core.zip` assets) over
   station WiFi; downloads are verified by SHA-256 and size and installed
-  atomically. Before the first sync, open the portal from **Game Library →
-  WiFi**, enter your 2.4 GHz network in the **Station WiFi** card, then return
-  to **Core Manager → Sync**
+  atomically. Before the first sync, open **Settings → WiFi** on the device,
+  either pick a network from **Scan** or enter its SSID/password with
+  **Manual**, and save it. You can also set it in the portal's **Station
+  WiFi** card. Then return to **Core Manager → Sync**
 - Toggle the optional on-screen touch gamepad per installed core
 
 The portal at <http://192.168.4.1/> also exposes core package management:
@@ -94,9 +98,10 @@ upload `.core.zip` files to install immediately, list/delete cores, and trigger
 a catalog update check. The **Station WiFi** card saves SSID/password to NVS
 (`netcfg/ssid`, `netcfg/pass`) so you do not need to rebuild firmware for a new
 network; leaving the SSID blank clears the saved network. The published catalog
-currently contains the Peanut-GB package (plus the built-in GBA core); the
-prebuilt package is staged under `docs/cores/` and served alongside the web
-installer.
+contains the Peanut-GB (Game Boy / Game Boy Color), Nofrendo (NES), SMS Plus
+(Sega Master System / Game Gear / SG-1000), and Stella (Atari 2600) packages
+(plus the built-in GBA core); the prebuilt packages are staged under
+`docs/cores/` and served alongside the web installer.
 
 ### WiFi uploader
 
@@ -130,18 +135,22 @@ All buttons are active-low to GND.
 
 | Button | Main menu / lists | Settings | Game Library / Gallery | In game | In-game menu |
 |---|---|---|---|---|---|
-| Up / Down | Select item / row | Select Volume or Brightness | Select ROM / screenshot | D-pad | Select item |
+| Up / Down | Select item / row | Select Volume, Brightness, or WiFi | Select ROM / screenshot | D-pad | Select item |
 | Left / Right | — | Adjust value (−/+5%) | — | D-pad | Change slot / FF / volume |
-| A / Start | Open / view / confirm | — | Open detail / view image | A / Start | Activate item / volume +5% |
+| A / Start | Open / view / confirm | Open WiFi setup (on WiFi row) | Open detail / view image | A / Start | Activate item / volume +5% |
 | B | Back / Home | Back to main menu | Back to main menu | B / Select | Resume |
 | Select | — | — | Rescan SD / gallery | — | Resume |
 | L | — | — | Open WiFi portal (library) | — | — |
 | R | — | — | — | — | — |
 
-- **Main menu:** Game Library, Core Manager, Settings (Volume and Brightness), and Gallery.
+- **Main menu:** Game Library, Core Manager, Settings (Volume, Brightness, and WiFi), and Gallery.
 - **Settings:** Volume (0–100%) and Brightness (10–100%) adjust in 5% steps;
   both persist in NVS (`espgba/vol`, `espgba/bright`). Brightness drives the
-  LCD backlight with PWM when the pin supports it.
+  LCD backlight with PWM when the pin supports it. The **WiFi** row opens
+  on-device setup: **Scan** lists nearby 2.4 GHz networks; **Manual** opens a
+  touch/button keyboard for SSID and password; **Forget** clears the saved
+  network. Credentials are tested before being saved to NVS
+  (`netcfg/ssid`, `netcfg/pass`).
 - **Gallery:** lists BMP screenshots saved in `/screenshots/` on the microSD
   card (newest first), with preview and Prev/Next browsing.
 - **L + R** opens the in-game menu (pauses emulation).
@@ -267,7 +276,7 @@ main/                  firmware sources (emulator glue, display, touch, portal,
                        package manager and PSRAM core runtime)
 components/gba/        optimized GBA emulator core
 core_sdk/              portable core ABI header, linker script, stubs, and
-                       external cores (Peanut-GB Game Boy core)
+                       external cores (Peanut-GB, Nofrendo, SMS Plus, Stella)
 scripts/build_cores.sh     build core packages + registry.json
 scripts/build_release.sh   build both profiles + stage web flasher assets
 scripts/flash.sh           esptool wrapper for prebuilt binaries
@@ -314,7 +323,10 @@ included; only use ROM dumps you legally own.
 
 The external Game Boy core is based on Peanut-GB by Michael Steil / Adrian
 Brown, distributed under the MIT license (see
-`core_sdk/cores/peanut_gb/LICENSE`).
+`core_sdk/cores/peanut_gb/LICENSE`). The NES core is based on Nofrendo, the
+Sega core on SMS Plus, and the Atari 2600 core on Stella; each is distributed
+under GPL-2.0 terms with its license included in the corresponding package
+(`core_sdk/cores/nofrendo/COPYING`, `smsplus/COPYING`, `stella/LICENSE`).
 
 The web flasher's ghost-creature pixel sprites are original fan art inspired
 by ghost-type Pokémon. Pokémon © Nintendo / Creatures Inc. / GAME FREAK inc.

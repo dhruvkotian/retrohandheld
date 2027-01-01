@@ -84,25 +84,29 @@ static bool load_sta_config(char *ssid, size_t ssid_len, char *pass,
         *from_nvs = false;
     }
     bool have = false;
+    bool explicit_config = false;
     nvs_handle_t h;
     if (nvs_open(WIFI_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         size_t len = ssid_len;
-        if (nvs_get_str(h, WIFI_NVS_KEY_SSID, ssid, &len) == ESP_OK &&
-            ssid[0] != '\0') {
-            if (pass != NULL && pass_len > 0) {
-                size_t plen = pass_len;
-                if (nvs_get_str(h, WIFI_NVS_KEY_PASS, pass, &plen) != ESP_OK) {
-                    pass[0] = '\0';
+        if (nvs_get_str(h, WIFI_NVS_KEY_SSID, ssid, &len) == ESP_OK) {
+            explicit_config = true;
+            if (ssid[0] != '\0') {
+                if (pass != NULL && pass_len > 0) {
+                    size_t plen = pass_len;
+                    if (nvs_get_str(h, WIFI_NVS_KEY_PASS, pass, &plen) !=
+                        ESP_OK) {
+                        pass[0] = '\0';
+                    }
                 }
-            }
-            have = true;
-            if (from_nvs != NULL) {
-                *from_nvs = true;
+                have = true;
+                if (from_nvs != NULL) {
+                    *from_nvs = true;
+                }
             }
         }
         nvs_close(h);
     }
-    if (!have && BOARD_WIFI_STA_SSID[0] != '\0') {
+    if (!have && !explicit_config && BOARD_WIFI_STA_SSID[0] != '\0') {
         snprintf(ssid, ssid_len, "%s", BOARD_WIFI_STA_SSID);
         if (pass != NULL && pass_len > 0) {
             snprintf(pass, pass_len, "%s", BOARD_WIFI_STA_PASS);
@@ -134,9 +138,13 @@ static bool save_sta_config(const char *ssid, const char *pass,
         return false;
     }
     if (ssid == NULL || ssid[0] == '\0') {
-        (void)nvs_erase_key(h, WIFI_NVS_KEY_SSID);
-        (void)nvs_erase_key(h, WIFI_NVS_KEY_PASS);
-        e = nvs_commit(h);
+        /* Store an empty SSID so a build-time Kconfig default does not
+         * silently come back after the user forgets the network. */
+        e = nvs_set_str(h, WIFI_NVS_KEY_SSID, "");
+        if (e == ESP_OK) {
+            (void)nvs_erase_key(h, WIFI_NVS_KEY_PASS);
+            e = nvs_commit(h);
+        }
     } else {
         size_t slen = strlen(ssid);
         size_t plen = pass != NULL ? strlen(pass) : 0;
@@ -204,9 +212,27 @@ static bool has_gb_suffix(const char *name)
     return has_suffix_ci(name, ".gb") || has_suffix_ci(name, ".gbc");
 }
 
+static bool has_nes_suffix(const char *name)
+{
+    return has_suffix_ci(name, ".nes");
+}
+
+static bool has_sega_suffix(const char *name)
+{
+    return has_suffix_ci(name, ".sms") || has_suffix_ci(name, ".gg") ||
+           has_suffix_ci(name, ".sg");
+}
+
+static bool has_atari_suffix(const char *name)
+{
+    return has_suffix_ci(name, ".a26") || has_suffix_ci(name, ".bin");
+}
+
 static bool has_rom_suffix(const char *name)
 {
-    return has_gba_suffix(name) || has_gb_suffix(name);
+    return has_gba_suffix(name) || has_gb_suffix(name) ||
+           has_nes_suffix(name) || has_sega_suffix(name) ||
+           has_atari_suffix(name);
 }
 
 /* Percent-decode a query value into a safe basename.  If the decoded name has
@@ -370,7 +396,8 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
     }
 
     const bool is_gb = has_gb_suffix(name);
-    const size_t hdr_required = is_gb ? 0x150u : 0xC0u;
+    const bool is_gba = has_gba_suffix(name);
+    const size_t hdr_required = is_gb ? 0x150u : (is_gba ? 0xC0u : 0u);
     uint8_t hdr[0x150];
     size_t hdr_len = 0;
     bool ok = true;
@@ -397,7 +424,7 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
             memcpy(hdr + hdr_len, buf, copy);
             hdr_len += copy;
             if (hdr_len == hdr_required) {
-                if (!is_gb && hdr[0xB2] != 0x96) {
+                if (is_gba && hdr[0xB2] != 0x96) {
                     ok = false;
                     snprintf(err, err_len,
                              "Not a valid GBA ROM (bad header)");
@@ -441,7 +468,7 @@ static bool upload_to_sd(httpd_req_t *req, const char *name,
         status_unlock();
     }
 
-    if (ok && hdr_len < hdr_required) {
+    if (ok && hdr_required > 0 && hdr_len < hdr_required) {
         ok = false;
         snprintf(err, err_len, is_gb ? "ROM too short for Game Boy header"
                                      : "ROM too short for GBA header");
@@ -481,7 +508,7 @@ static bool upload_to_flash(httpd_req_t *req, const char *name,
 {
     if (!has_gba_suffix(name)) {
         snprintf(err, err_len,
-                 "GB/GBC ROMs need the microSD card (flash is GBA only)");
+                 "Non-GBA ROMs need the microSD card (flash is GBA only)");
         return false;
     }
     uint8_t *buf = (uint8_t *)heap_caps_malloc(
@@ -576,8 +603,8 @@ static const char s_index_html[] =
 "<div class=row><input type=text id=wssid placeholder=\"WiFi name (SSID)\" maxlength=32><input type=password id=wpass placeholder=\"Password\" maxlength=64><button id=wsave onclick=saveWifi()>Save WiFi</button></div>\n"
 "<div id=wmsg></div></div>\n"
 "<div class=card><h2>Upload game ROM</h2>\n"
-"<div class=muted>Supports .gba, .gb and .gbc. Uploads go to the microSD card when mounted, otherwise GBA ROMs go to internal flash. Only one flash game fits.</div>\n"
-"<div class=row><input type=file id=file accept=\".gba,.gb,.gbc\" multiple>\n"
+"<div class=muted>Supports .gba, .gb, .gbc, .nes, .sms, .gg, .sg, .a26 and .bin. Uploads go to the microSD card when mounted, otherwise GBA ROMs go to internal flash. Only one flash game fits.</div>\n"
+"<div class=row><input type=file id=file accept=\".gba,.gb,.gbc,.nes,.sms,.gg,.sg,.a26,.bin\" multiple>\n"
 "<button id=go onclick=upload()>Upload ROM</button></div>\n"
 "<div class=bar><div id=bar></div></div><div id=msg></div></div>\n"
 "<div class=card><h2>ROMs on microSD</h2><ul id=list></ul></div>\n"
@@ -814,7 +841,9 @@ static esp_err_t upload_post_handler(httpd_req_t *req)
         return send_json(req, "400 Bad Request",
                          "{\"ok\":false,\"error\":\"Invalid file name\"}");
     }
-    int min_len = has_gb_suffix(name) ? 0x150 : 0xC0;
+    int min_len = has_gb_suffix(name)
+                      ? 0x150
+                      : (has_gba_suffix(name) ? 0xC0 : 0x10);
     if (req->content_len <= 0 || (uint64_t)req->content_len > MAX_UPLOAD_SIZE ||
         req->content_len < min_len) {
         return send_json(req, "400 Bad Request",
@@ -1446,10 +1475,43 @@ static bool start_httpd(void)
     return true;
 }
 
+static bool ensure_wifi_stack(void)
+{
+    if (s_stack_inited) {
+        return true;
+    }
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_netif_init: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "event loop: %s", esp_err_to_name(err));
+        return false;
+    }
+    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&init_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_init: %s", esp_err_to_name(err));
+        return false;
+    }
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                        &wifi_event_handler, NULL, NULL);
+    esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                        &wifi_event_handler, NULL, NULL);
+    s_stack_inited = true;
+    return true;
+}
+
 static bool try_connect_sta(const char *ssid, const char *pass,
                             char *ip_out, size_t ip_len)
 {
     if (ssid == NULL || ssid[0] == '\0') {
+        return false;
+    }
+    if (!ensure_wifi_stack()) {
         return false;
     }
     if (pass == NULL) {
@@ -1486,6 +1548,7 @@ static bool try_connect_sta(const char *ssid, const char *pass,
         wc.sta.threshold.authmode = WIFI_AUTH_OPEN;
     }
 
+    esp_wifi_stop();
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
     if (err == ESP_OK) {
         err = esp_wifi_set_config(WIFI_IF_STA, &wc);
@@ -1540,29 +1603,8 @@ bool wifi_portal_start(bool sd_present)
         return true;
     }
 
-    if (!s_stack_inited) {
-        esp_err_t err = esp_netif_init();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            ESP_LOGE(TAG, "esp_netif_init: %s", esp_err_to_name(err));
-            return false;
-        }
-        err = esp_event_loop_create_default();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            ESP_LOGE(TAG, "event loop: %s", esp_err_to_name(err));
-            return false;
-        }
-        wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
-        err = esp_wifi_init(&init_cfg);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "esp_wifi_init: %s", esp_err_to_name(err));
-            return false;
-        }
-        esp_wifi_set_storage(WIFI_STORAGE_RAM);
-        esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-                                            &wifi_event_handler, NULL, NULL);
-        esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
-                                            &wifi_event_handler, NULL, NULL);
-        s_stack_inited = true;
+    if (!ensure_wifi_stack()) {
+        return false;
     }
 
     char ip_str[16] = "192.168.4.1";
@@ -1699,4 +1741,175 @@ void wifi_portal_get_status(wifi_portal_status_t *out)
     *out = s_status;
     status_unlock();
     out->sd_present = sd_card_is_mounted();
+}
+
+bool wifi_portal_get_saved(char *ssid, size_t ssid_len, bool *from_nvs)
+{
+    char pass[65];
+    return load_sta_config(ssid, ssid_len, pass, sizeof(pass), from_nvs);
+}
+
+bool wifi_portal_forget(char *err, size_t err_len)
+{
+    if (err != NULL && err_len > 0) {
+        err[0] = '\0';
+    }
+    return save_sta_config("", "", err != NULL ? err : (char[1]){0},
+                           err != NULL ? err_len : 0);
+}
+
+bool wifi_portal_scan(wifi_scan_list_t *out, char *err, size_t err_len)
+{
+    if (err != NULL && err_len > 0) {
+        err[0] = '\0';
+    }
+    if (out == NULL) {
+        return false;
+    }
+    out->count = 0;
+    if (!ensure_wifi_stack()) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "WiFi init failed");
+        }
+        return false;
+    }
+    esp_wifi_stop();
+    esp_err_t e = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (e == ESP_OK) {
+        e = esp_wifi_start();
+    }
+    if (e != ESP_OK) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "WiFi start failed");
+        }
+        return false;
+    }
+    wifi_scan_config_t sc = {0};
+    sc.show_hidden = false;
+    sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    sc.scan_time.active.min = 60;
+    sc.scan_time.active.max = 120;
+    e = esp_wifi_scan_start(&sc, true);
+    if (e != ESP_OK) {
+        esp_wifi_stop();
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "Scan failed");
+        }
+        return false;
+    }
+    uint16_t num = 0;
+    if (esp_wifi_scan_get_ap_num(&num) != ESP_OK) {
+        num = 0;
+    }
+    if (num > 32) {
+        num = 32;
+    }
+    wifi_ap_record_t *recs = NULL;
+    if (num > 0) {
+        recs = (wifi_ap_record_t *)calloc(num, sizeof(*recs));
+        if (recs == NULL) {
+            esp_wifi_stop();
+            if (err != NULL && err_len > 0) {
+                snprintf(err, err_len, "Out of memory");
+            }
+            return false;
+        }
+        uint16_t got = num;
+        if (esp_wifi_scan_get_ap_records(&got, recs) != ESP_OK) {
+            got = 0;
+        }
+        for (uint16_t i = 0; i < got; i++) {
+            const char *ssid = (const char *)recs[i].ssid;
+            if (ssid[0] == '\0') {
+                continue;
+            }
+            int found = -1;
+            for (int j = 0; j < out->count; j++) {
+                if (strcmp(out->items[j].ssid, ssid) == 0) {
+                    found = j;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                if (recs[i].rssi > out->items[found].rssi) {
+                    out->items[found].rssi = recs[i].rssi;
+                    out->items[found].authmode = recs[i].authmode;
+                }
+                continue;
+            }
+            if (out->count >= WIFI_PORTAL_MAX_SCAN) {
+                continue;
+            }
+            wifi_scan_ap_t *ap = &out->items[out->count++];
+            memset(ap, 0, sizeof(*ap));
+            snprintf(ap->ssid, sizeof(ap->ssid), "%s", ssid);
+            ap->rssi = recs[i].rssi;
+            ap->authmode = (uint8_t)recs[i].authmode;
+        }
+        free(recs);
+    }
+    esp_wifi_stop();
+    /* Sort by signal strength, strongest first. */
+    for (int i = 1; i < out->count; i++) {
+        wifi_scan_ap_t key = out->items[i];
+        int j = i - 1;
+        while (j >= 0 && out->items[j].rssi < key.rssi) {
+            out->items[j + 1] = out->items[j];
+            j--;
+        }
+        out->items[j + 1] = key;
+    }
+    return true;
+}
+
+bool wifi_portal_connect_save(const char *ssid, const char *pass,
+                              char *ip_out, size_t ip_len, char *err,
+                              size_t err_len)
+{
+    if (err != NULL && err_len > 0) {
+        err[0] = '\0';
+    }
+    if (ssid == NULL || ssid[0] == '\0') {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "SSID required");
+        }
+        return false;
+    }
+    size_t slen = strlen(ssid);
+    if (slen > 32) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "SSID must be 1-32 bytes");
+        }
+        return false;
+    }
+    if (pass == NULL) {
+        pass = "";
+    }
+    size_t plen = strlen(pass);
+    if (plen > 0 && (plen < 8 || plen > 64)) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "Password must be 8-64 chars");
+        }
+        return false;
+    }
+    char ip[16] = "";
+    if (!try_connect_sta(ssid, pass, ip, sizeof(ip))) {
+        esp_wifi_stop();
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "WiFi join failed");
+        }
+        return false;
+    }
+    esp_wifi_stop();
+    char save_err[48] = "";
+    if (!save_sta_config(ssid, pass, save_err, sizeof(save_err))) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "%s", save_err);
+        }
+        return false;
+    }
+    if (ip_out != NULL && ip_len > 0) {
+        snprintf(ip_out, ip_len, "%s", ip);
+    }
+    return true;
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -44,6 +45,34 @@ bool wifi_portal_has_sta_config(void);
 
 /* Snapshot the portal state for the on-device status screen. */
 void wifi_portal_get_status(wifi_portal_status_t *out);
+
+#define WIFI_PORTAL_MAX_SCAN 16
+
+typedef struct {
+    char ssid[33];
+    int8_t rssi;
+    uint8_t authmode; /* WIFI_AUTH_* value */
+} wifi_scan_ap_t;
+
+typedef struct {
+    int count;
+    wifi_scan_ap_t items[WIFI_PORTAL_MAX_SCAN];
+} wifi_scan_list_t;
+
+/* Scan nearby 2.4 GHz networks (blocking, results sorted by signal). */
+bool wifi_portal_scan(wifi_scan_list_t *out, char *err, size_t err_len);
+
+/* Try to join a network and, on success, persist the credentials to NVS.
+ * On failure the saved configuration is left untouched. */
+bool wifi_portal_connect_save(const char *ssid, const char *pass,
+                              char *ip_out, size_t ip_len, char *err,
+                              size_t err_len);
+
+/* Read the currently saved station SSID. */
+bool wifi_portal_get_saved(char *ssid, size_t ssid_len, bool *from_nvs);
+
+/* Clear the saved station credentials (including overriding build defaults). */
+bool wifi_portal_forget(char *err, size_t err_len);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,137 @@
+#ifndef CORE_MAP_HPP
+#define CORE_MAP_HPP
+#include <stddef.h>
+#include <stdlib.h>
+#include <string>
+#include <utility>
+#include <new>
+
+namespace std {
+
+template <class K, class V>
+class map {
+public:
+    struct Node;
+    typedef K key_type;
+    typedef V mapped_type;
+    typedef pair<const K, V> value_type;
+
+    class iterator {
+    public:
+        Node *p;
+        iterator(Node *n = 0) : p(n) {}
+        Node *operator->() const { return p; }
+        Node &operator*() const { return *p; }
+        iterator &operator++() { if (p) p = p->next; return *this; }
+        bool operator==(const iterator &o) const { return p == o.p; }
+        bool operator!=(const iterator &o) const { return p != o.p; }
+    };
+    class const_iterator {
+    public:
+        const Node *p;
+        const_iterator(const Node *n = 0) : p(n) {}
+        const_iterator(const iterator &it) : p(it.p) {}
+        const Node *operator->() const { return p; }
+        const Node &operator*() const { return *p; }
+        const_iterator &operator++() { if (p) p = p->next; return *this; }
+        bool operator==(const const_iterator &o) const { return p == o.p; }
+        bool operator!=(const const_iterator &o) const { return p != o.p; }
+    };
+
+    map() : head(0) {}
+    map(const map &o) : head(0)
+    {
+        for (const Node *n = o.head; n; n = n->next) {
+            Node *nn = new Node(n->first, n->second, 0);
+            if (!head) head = tail = nn;
+            else { tail->next = nn; tail = nn; }
+        }
+    }
+    ~map() { clear(); }
+
+    map &operator=(const map &o)
+    {
+        if (this != &o) { clear(); for (const_iterator it = o.begin(); it != o.end(); ++it) insert(pair<K, V>(it->first, it->second)); }
+        return *this;
+    }
+
+    size_t size() const
+    {
+        size_t n = 0;
+        for (const Node *p = head; p; p = p->next) n++;
+        return n;
+    }
+    bool empty() const { return head == 0; }
+    void clear()
+    {
+        Node *p = head;
+        while (p) { Node *n = p->next; delete p; p = n; }
+        head = tail = 0;
+    }
+
+    iterator find(const K &k)
+    {
+        for (Node *p = head; p; p = p->next) {
+            if (!(p->first < k) && !(k < p->first)) return iterator(p);
+        }
+        return end();
+    }
+    const_iterator find(const K &k) const
+    {
+        for (const Node *p = head; p; p = p->next) {
+            if (!(p->first < k) && !(k < p->first)) return const_iterator(p);
+        }
+        return end();
+    }
+    pair<iterator, bool> insert(const pair<K, V> &val)
+    {
+        Node *prev = 0;
+        Node *p = head;
+        while (p) {
+            if (!(p->first < val.first) && !(val.first < p->first))
+                return pair<iterator, bool>(iterator(p), false);
+            if (val.first < p->first) break;
+            prev = p;
+            p = p->next;
+        }
+        Node *nn = new Node(val.first, val.second, p);
+        if (prev) prev->next = nn;
+        else head = nn;
+        if (!p) tail = nn;
+        return pair<iterator, bool>(iterator(nn), true);
+    }
+    void erase(iterator it)
+    {
+        Node *prev = 0, *p = head;
+        while (p && p != it.p) { prev = p; p = p->next; }
+        if (!p) return;
+        if (prev) prev->next = p->next;
+        else head = p->next;
+        if (tail == p) tail = prev;
+        delete p;
+    }
+    void erase(const K &k)
+    {
+        iterator it = find(k);
+        if (it != end()) erase(it);
+    }
+    iterator begin() { return iterator(head); }
+    iterator end() { return iterator(0); }
+    const_iterator begin() const { return const_iterator(head); }
+    const_iterator end() const { return const_iterator(0); }
+
+private:
+    Node *head;
+    Node *tail;
+};
+
+template <class K, class V>
+struct map<K, V>::Node {
+    K first;
+    V second;
+    Node *next;
+    Node(const K &k, const V &v, Node *n) : first(k), second(v), next(n) {}
+};
+
+} // namespace std
+#endif

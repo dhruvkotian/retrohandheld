@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "abi": 1,
+  "id": "nofrendo",
+  "name": "Nofrendo NES",
+  "version": "1.0.0",
+  "description": "NES / Famicom emulator with battery saves and audio",
+  "fps_milli": 60000,
+  "systems": ["nes"],
+  "extensions": [".nes"]
+}

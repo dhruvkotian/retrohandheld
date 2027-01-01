@@ -1,0 +1,24 @@
+#ifndef CORE_CMATH_H
+#define CORE_CMATH_H
+#include <math.h>
+namespace std {
+using ::fabs;
+using ::fabsf;
+using ::floor;
+using ::ceil;
+using ::sqrt;
+using ::sqrtf;
+using ::fmod;
+using ::pow;
+using ::sin;
+using ::cos;
+using ::tan;
+using ::atan;
+using ::atan2;
+using ::exp;
+using ::log;
+using ::log10;
+using ::lround;
+using ::round;
+}
+#endif

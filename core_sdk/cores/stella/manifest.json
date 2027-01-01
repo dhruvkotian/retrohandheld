@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "abi": 1,
+  "id": "stella",
+  "name": "Stella A2600",
+  "version": "1.0.0",
+  "description": "Atari 2600 VCS emulator",
+  "fps_milli": 59920,
+  "systems": ["a2600"],
+  "extensions": [".a26", ".bin"]
+}

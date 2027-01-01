@@ -1,0 +1,97 @@
+#ifndef CORE_VECTOR_HPP
+#define CORE_VECTOR_HPP
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <new>
+#include <utility>
+
+namespace std {
+
+template <class T>
+class vector {
+public:
+    typedef T value_type;
+    typedef T *iterator;
+    typedef const T *const_iterator;
+    typedef size_t size_type;
+
+    vector() : _data(0), _size(0), _cap(0) {}
+    vector(const vector &o) : _data(0), _size(0), _cap(0)
+    {
+        reserve(o._size);
+        for (size_type i = 0; i < o._size; i++) push_back(o._data[i]);
+    }
+    ~vector()
+    {
+        if (_data) {
+            for (size_type i = 0; i < _size; i++) _data[i].~T();
+            free(_data);
+        }
+    }
+    vector &operator=(const vector &o)
+    {
+        if (this == &o) return *this;
+        clear();
+        for (size_type i = 0; i < o._size; i++) push_back(o._data[i]);
+        return *this;
+    }
+    void push_back(const T &v)
+    {
+        if (_size == _cap) reserve(_cap ? _cap * 2 : 8);
+        ::new (static_cast<void *>(_data + _size)) T(v);
+        _size++;
+    }
+    void reserve(size_type n)
+    {
+        if (n <= _cap) return;
+        T *nd = static_cast<T *>(malloc(n * sizeof(T)));
+        if (!nd) abort();
+        for (size_type i = 0; i < _size; i++) {
+            ::new (static_cast<void *>(nd + i)) T(_data[i]);
+            _data[i].~T();
+        }
+        if (_data) free(_data);
+        _data = nd;
+        _cap = n;
+    }
+    void resize(size_type n, const T &v = T())
+    {
+        if (n > _size) {
+            reserve(n);
+            while (_size < n) { ::new (static_cast<void *>(_data + _size)) T(v); _size++; }
+        } else if (n < _size) {
+            while (_size > n) { _size--; _data[_size].~T(); }
+        }
+    }
+    void clear()
+    {
+        for (size_type i = 0; i < _size; i++) _data[i].~T();
+        _size = 0;
+    }
+    template <class In>
+    void assign(In first, In last)
+    {
+        clear();
+        while (first != last) push_back(*first++);
+    }
+    T &operator[](size_type i) { return _data[i]; }
+    const T &operator[](size_type i) const { return _data[i]; }
+    T *data() { return _data; }
+    const T *data() const { return _data; }
+    size_type size() const { return _size; }
+    size_type capacity() const { return _cap; }
+    bool empty() const { return _size == 0; }
+    iterator begin() { return _data; }
+    iterator end() { return _data + _size; }
+    const_iterator begin() const { return _data; }
+    const_iterator end() const { return _data + _size; }
+
+private:
+    T *_data;
+    size_type _size;
+    size_type _cap;
+};
+
+} // namespace std
+#endif

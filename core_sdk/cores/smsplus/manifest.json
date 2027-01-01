@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "abi": 1,
+  "id": "smsplus",
+  "name": "SMS Plus",
+  "version": "1.0.0",
+  "description": "Sega Master System, Game Gear and SG-1000 emulator",
+  "fps_milli": 60000,
+  "systems": ["sms", "gg", "sg1000"],
+  "extensions": [".sms", ".gg", ".sg"]
+}

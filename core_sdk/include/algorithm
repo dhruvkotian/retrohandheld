@@ -1,0 +1,59 @@
+#ifndef CORE_ALGORITHM_H
+#define CORE_ALGORITHM_H
+#include <utility>
+#include <stddef.h>
+namespace std {
+
+template <class T>
+inline const T& min(const T& a, const T& b) { return (b < a) ? b : a; }
+template <class T>
+inline const T& max(const T& a, const T& b) { return (a < b) ? b : a; }
+template <class T>
+inline void swap(T& a, T& b) { T t = a; a = b; b = t; }
+
+template <class In1, class In2>
+inline In1 search(In1 first1, In1 last1, In2 first2, In2 last2)
+{
+    for (In1 it = first1; it != last1; ++it) {
+        In1 a = it;
+        In2 b = first2;
+        while (a != last1 && b != last2 && *a == *b) { ++a; ++b; }
+        if (b == last2) return it;
+    }
+    return last1;
+}
+
+template <class In1, class In2, class Pred>
+inline In1 search(In1 first1, In1 last1, In2 first2, In2 last2, Pred pred)
+{
+    for (In1 it = first1; it != last1; ++it) {
+        In1 a = it;
+        In2 b = first2;
+        while (a != last1 && b != last2 && pred(*a, *b)) { ++a; ++b; }
+        if (b == last2) return it;
+    }
+    return last1;
+}
+
+template <class In, class Out, class UnaryOp>
+inline Out transform(In first, In last, Out dst, UnaryOp op)
+{
+    while (first != last) *dst++ = op(*first++);
+    return dst;
+}
+
+template <class In, class Out>
+inline Out copy(In first, In last, Out dst)
+{
+    while (first != last) *dst++ = *first++;
+    return dst;
+}
+
+template <class Fwd, class T>
+inline void fill(Fwd first, Fwd last, const T& val)
+{
+    while (first != last) *first++ = val;
+}
+
+} // namespace std
+#endif

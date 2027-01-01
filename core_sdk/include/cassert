@@ -1,0 +1,4 @@
+#ifndef CORE_CASSERT_H
+#define CORE_CASSERT_H
+#include <assert.h>
+#endif

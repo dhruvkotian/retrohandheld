@@ -1,0 +1,19 @@
+#ifndef CORE_CTIME_H
+#define CORE_CTIME_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef long time_t;
+typedef long clock_t;
+time_t time(time_t *t);
+clock_t clock(void);
+#ifdef __cplusplus
+}
+namespace std {
+using ::time_t;
+using ::clock_t;
+using ::time;
+using ::clock;
+}
+#endif
+#endif

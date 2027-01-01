@@ -52,6 +52,7 @@ typedef enum {
     SCREEN_SD_ERROR,
     SCREEN_PORTAL,
     SCREEN_SETTINGS,
+    SCREEN_WIFI,
     SCREEN_GALLERY,
     SCREEN_GALLERY_VIEW,
     SCREEN_CORES,
@@ -78,6 +79,39 @@ static bool s_gallery_img_ok;
 static char s_gallery_img_err[64];
 static char s_launch_err[96];
 static bool s_touch_down;
+
+typedef enum {
+    WIFI_VIEW_LIST = 0,
+    WIFI_VIEW_SSID,
+    WIFI_VIEW_PASS,
+} wifi_view_t;
+
+static wifi_view_t s_wifi_view = WIFI_VIEW_LIST;
+static wifi_scan_list_t s_wifi_scan;
+static int s_wifi_sel = 0;
+static int s_wifi_top = 0;
+static char s_wifi_msg[64];
+static char s_wifi_edit_ssid[33];
+static char s_wifi_edit_pass[65];
+static int s_wifi_kbd_row = 0;
+static int s_wifi_kbd_col = 0;
+static int s_wifi_kbd_page = 0;
+static bool s_wifi_kbd_shift = false;
+
+#define WIFI_KBD_ROWS 4
+#define WIFI_KBD_COLS 10
+static const char k_wifi_kbd_letters[WIFI_KBD_ROWS][WIFI_KBD_COLS + 1] = {
+    "qwertyuiop",
+    "asdfghjkl,",
+    "zxcvbnm.-_",
+    "1234567890",
+};
+static const char k_wifi_kbd_symbols[WIFI_KBD_ROWS][WIFI_KBD_COLS + 1] = {
+    "!@#$%^&*()",
+    "-_=+[]{};:",
+    "'\"/\\|~<>?@",
+    "1234567890",
+};
 
 static wifi_portal_status_t s_portal_cache;
 static bool s_portal_cache_valid;
@@ -126,6 +160,10 @@ static const touch_btn_t k_portal_btns[] = {
 static const touch_btn_t k_core_btns[] = {
     {"UP", "UP", false}, {"DOWN", "DN", false}, {"OPEN", "OP", true},
     {"DELETE", "DEL", false}, {"SYNC", "SY", false}, {"BACK", "BK", false},
+};
+static const touch_btn_t k_wifi_btns[] = {
+    {"SCAN", "SCAN", true}, {"MANUAL", "MAN", false},
+    {"FORGET", "CLR", false}, {"BACK", "BK", false},
 };
 
 #define UI_HEADER_H 18
@@ -424,7 +462,10 @@ static void rom_display_name(const char *file, char *out, size_t out_len)
     const char *dot = strrchr(file, '.');
     if (dot != NULL &&
         (strcasecmp(dot, ".gba") == 0 || strcasecmp(dot, ".gb") == 0 ||
-         strcasecmp(dot, ".gbc") == 0)) {
+         strcasecmp(dot, ".gbc") == 0 || strcasecmp(dot, ".nes") == 0 ||
+         strcasecmp(dot, ".sms") == 0 || strcasecmp(dot, ".gg") == 0 ||
+         strcasecmp(dot, ".sg") == 0 || strcasecmp(dot, ".a26") == 0 ||
+         strcasecmp(dot, ".bin") == 0)) {
         n = (size_t)(dot - file);
     }
     if (n >= out_len) {
@@ -488,7 +529,7 @@ static const char *const k_home_titles[HOME_ITEM_COUNT] = {
     "GAME LIBRARY", "CORE MANAGER", "SETTINGS", "GALLERY",
 };
 static const char *const k_home_subtitles[HOME_ITEM_COUNT] = {
-    "Play GBA/GB", "Cores & catalog", "Volume & light", "Screenshots",
+    "Play GBA/GB", "Cores & catalog", "Volume, WiFi, light", "Screenshots",
 };
 
 static uint16_t home_accent(int idx)
@@ -593,7 +634,8 @@ static void draw_home_screen(void)
     present_screen();
 }
 
-#define SETTINGS_ROW_COUNT 2
+#define SETTINGS_ROW_COUNT 3
+#define SETTINGS_ROW_WIFI 2
 static void settings_layout(int *card_y, int *row_h)
 {
     int top = UI_LIST_TOP - 2;
@@ -623,7 +665,7 @@ static int settings_row_at(int y)
 static void draw_settings_screen(void)
 {
     static const char *const labels[SETTINGS_ROW_COUNT] = {
-        "VOLUME", "BRIGHTNESS",
+        "VOLUME", "BRIGHTNESS", "WIFI",
     };
     int w = (int)s_disp.width;
     draw_background();
@@ -633,9 +675,10 @@ static void draw_settings_screen(void)
     settings_layout(&card_y, &row_h);
     draw_card(6, card_y, w - 12, content_bottom() - card_y);
 
-    int values[SETTINGS_ROW_COUNT] = { audio_get_volume(), s_brightness };
-    bool enabled[SETTINGS_ROW_COUNT] = { true, s_disp.bl >= 0 };
-    uint16_t fill_colors[SETTINGS_ROW_COUNT] = { UI_CYAN, UI_YELLOW };
+    int values[SETTINGS_ROW_COUNT] = { audio_get_volume(), s_brightness, 0 };
+    bool enabled[SETTINGS_ROW_COUNT] = { true, s_disp.bl >= 0, true };
+    uint16_t fill_colors[SETTINGS_ROW_COUNT] = { UI_CYAN, UI_YELLOW,
+                                                 UI_GREEN };
     int start_y = card_y + 3;
 
     for (int i = 0; i < SETTINGS_ROW_COUNT; i++) {
@@ -657,6 +700,40 @@ static void draw_settings_screen(void)
         int cy = y + (row_h - content_h) / 2;
         ui_draw_text(15, cy, labels[i], UI_TEXT,
                      hi ? UI_SELECT : UI_CARD, 1);
+        if (i == SETTINGS_ROW_WIFI) {
+            char ssid[33] = "";
+            bool configured = wifi_portal_get_saved(ssid, sizeof(ssid),
+                                                    NULL);
+            int maxc = (w - 15 - (15 + 36)) / 6;
+            if (maxc < 4) {
+                maxc = 4;
+            }
+            char shown[40];
+            if (configured) {
+                snprintf(shown, sizeof(shown), "%s", ssid);
+            } else {
+                snprintf(shown, sizeof(shown), "NOT SET");
+            }
+            int len = (int)strlen(shown);
+            char val[40];
+            if (len > maxc) {
+                memcpy(val, shown, (size_t)maxc);
+                val[maxc] = '\0';
+            } else {
+                snprintf(val, sizeof(val), "%s", shown);
+            }
+            int vlen = (int)strlen(val);
+            ui_draw_text(w - 15 - vlen * 6, cy, val,
+                         configured ? UI_GREEN : UI_MUTED,
+                         hi ? UI_SELECT : UI_CARD, 1);
+            int hint_cols = (w - 30) / 6;
+            draw_clipped_text(15, cy + 12, hint_cols,
+                              configured ? "Tap to change or forget"
+                                         : "Tap to scan or enter name",
+                              UI_MUTED, hi ? UI_SELECT : UI_CARD);
+            continue;
+        }
+
         char val[16];
         if (enabled[i]) {
             snprintf(val, sizeof(val), "%d%%", values[i]);
@@ -687,7 +764,250 @@ static void draw_settings_screen(void)
     if (touch_available()) {
         draw_touch_bar(k_settings_btns, 5);
     } else {
-        draw_footer("UP/DN L/R ADJ B:BACK");
+        draw_footer("UP/DN L/R ADJ A:OPEN B:BACK");
+    }
+    present_screen();
+}
+
+/* ---- Settings: WiFi setup ---------------------------------------------- */
+
+static void wifi_kbd_geom(int *x0, int *y0, int *kw, int *kh, int *gapx,
+                          int *gapy)
+{
+    int w = (int)s_disp.width;
+    int gx = 4;
+    int gpx = 1;
+    int key_w = (w - gx * 2 - (WIFI_KBD_COLS - 1) * gpx) / WIFI_KBD_COLS;
+    int top = 37;
+    int bottom = content_bottom() - 12;
+    int gpy = w < 200 ? 1 : 2;
+    int key_h = (bottom - top - (WIFI_KBD_ROWS - 1) * gpy) / WIFI_KBD_ROWS;
+    if (key_h > 16) {
+        key_h = 16;
+    }
+    if (key_h < 10) {
+        key_h = 10;
+    }
+    if (key_w < 8) {
+        key_w = 8;
+    }
+    *x0 = gx;
+    *y0 = top;
+    *kw = key_w;
+    *kh = key_h;
+    *gapx = gpx;
+    *gapy = gpy;
+}
+
+static bool wifi_kbd_key_at(int x, int y, int *row_out, int *col_out)
+{
+    int x0, y0, kw, kh, gx, gy;
+    wifi_kbd_geom(&x0, &y0, &kw, &kh, &gx, &gy);
+    if (x < x0 || y < y0) {
+        return false;
+    }
+    if ((x - x0) % (kw + gx) >= kw) {
+        return false;
+    }
+    if ((y - y0) % (kh + gy) >= kh) {
+        return false;
+    }
+    int col = (x - x0) / (kw + gx);
+    int row = (y - y0) / (kh + gy);
+    if (row < 0 || row >= WIFI_KBD_ROWS || col < 0 || col >= WIFI_KBD_COLS) {
+        return false;
+    }
+    if (row_out != NULL) {
+        *row_out = row;
+    }
+    if (col_out != NULL) {
+        *col_out = col;
+    }
+    return true;
+}
+
+static void draw_wifi_keyboard(void)
+{
+    int w = (int)s_disp.width;
+    bool ssid_view = s_wifi_view == WIFI_VIEW_SSID;
+    draw_background();
+    draw_header(ssid_view ? "NETWORK NAME" : "PASSWORD", NULL);
+
+    st7735_fill_rect(&s_disp, 6, 20, w - 12, 15, RGB565(10, 16, 32));
+    st7735_fill_rect(&s_disp, 6, 20, w - 12, 1, UI_CYAN);
+    st7735_fill_rect(&s_disp, 6, 34, w - 12, 1, UI_CYAN);
+
+    const char *src = ssid_view ? s_wifi_edit_ssid : s_wifi_edit_pass;
+    int slen = (int)strlen(src);
+    char shown[66];
+    for (int i = 0; i < slen; i++) {
+        shown[i] = ssid_view ? src[i] : '*';
+    }
+    shown[slen] = '\0';
+    int maxc = (w - 18) / 6;
+    if (maxc < 4) {
+        maxc = 4;
+    }
+    int start = slen > maxc - 1 ? slen - (maxc - 1) : 0;
+    char view[80];
+    int o = 0;
+    for (int i = start; i < slen && o < (int)sizeof(view) - 2; i++) {
+        view[o++] = shown[i];
+    }
+    view[o++] = '_';
+    view[o] = '\0';
+    ui_draw_text(9, 23, view, UI_TEXT, RGB565(10, 16, 32), 1);
+
+    const char (*layout)[WIFI_KBD_COLS + 1] =
+        s_wifi_kbd_page == 0 ? k_wifi_kbd_letters : k_wifi_kbd_symbols;
+    int x0, y0, kw, kh, gx, gy;
+    wifi_kbd_geom(&x0, &y0, &kw, &kh, &gx, &gy);
+    bool show_cursor = !touch_available();
+    for (int r = 0; r < WIFI_KBD_ROWS; r++) {
+        for (int c = 0; c < WIFI_KBD_COLS; c++) {
+            char ch = layout[r][c];
+            if (ch == '\0') {
+                continue;
+            }
+            char lbl[2] = {ch, '\0'};
+            if (s_wifi_kbd_page == 0 && s_wifi_kbd_shift && ch >= 'a' &&
+                ch <= 'z') {
+                lbl[0] = (char)(ch - 'a' + 'A');
+            }
+            int kx = x0 + c * (kw + gx);
+            int ky = y0 + r * (kh + gy);
+            bool hi = show_cursor && r == s_wifi_kbd_row &&
+                      c == s_wifi_kbd_col;
+            uint16_t fill = hi ? RGB565(38, 108, 214) : UI_BTN;
+            uint16_t edge = hi ? UI_SELECT_EDGE : UI_BTN_EDGE;
+            st7735_fill_rect(&s_disp, kx, ky, kw, kh, fill);
+            st7735_fill_rect(&s_disp, kx, ky, kw, 1, edge);
+            st7735_fill_rect(&s_disp, kx, ky + kh - 1, kw, 1, UI_TRACK);
+            ui_draw_text(kx + (kw - 6) / 2, ky + (kh - 8) / 2, lbl, UI_TEXT,
+                         fill, 1);
+        }
+    }
+
+    if (s_wifi_msg[0] != '\0') {
+        int mcols = (w - 12) / 6;
+        draw_clipped_text(6, content_bottom() - 10, mcols, s_wifi_msg,
+                          UI_YELLOW, UI_BG_BOT);
+    }
+
+    if (touch_available()) {
+        touch_btn_t btns[6] = {
+            {"SHIFT", "SH", s_wifi_kbd_shift},
+            {s_wifi_kbd_page == 0 ? "123" : "ABC",
+             s_wifi_kbd_page == 0 ? "123" : "ABC", false},
+            {"DEL", "DL", false},
+            {"SPACE", "SP", false},
+            {"OK", "OK", true},
+            {"BACK", "BK", false},
+        };
+        draw_touch_bar(btns, 6);
+    } else {
+        draw_footer("A:TYPE L:DEL B:BACK");
+    }
+    present_screen();
+}
+
+static void draw_wifi_screen(void)
+{
+    int w = (int)s_disp.width;
+    draw_background();
+    if (s_wifi_view != WIFI_VIEW_LIST) {
+        draw_wifi_keyboard();
+        return;
+    }
+    draw_header("WIFI", NULL);
+    int card_y = 20;
+    int card_bottom = content_bottom();
+    draw_card(6, card_y, w - 12, card_bottom - card_y);
+
+    int cols = (w - 24) / 6;
+    if (cols < 8) {
+        cols = 8;
+    }
+    char saved[33] = "";
+    bool configured = wifi_portal_get_saved(saved, sizeof(saved), NULL);
+    char line[64];
+    if (configured) {
+        snprintf(line, sizeof(line), "Network: %.32s", saved);
+    } else {
+        snprintf(line, sizeof(line), "No WiFi network saved");
+    }
+    int y = card_y + 4;
+    draw_clipped_text(12, y, cols, line, configured ? UI_GREEN : UI_MUTED,
+                      UI_CARD);
+    y += 10;
+    if (s_wifi_msg[0] != '\0') {
+        draw_clipped_text(12, y, cols, s_wifi_msg, UI_YELLOW, UI_CARD);
+    } else {
+        draw_clipped_text(12, y, cols, "Tap SCAN or MANUAL", UI_MUTED,
+                          UI_CARD);
+    }
+    y += 10;
+    st7735_fill_rect(&s_disp, 10, y, w - 20, 1, UI_BORDER);
+    y += 2;
+    int list_top = y;
+
+    int row_h = w < 200 ? 14 : 15;
+    int rows = (card_bottom - list_top) / row_h;
+    if (rows < 1) {
+        rows = 1;
+    }
+    int count = s_wifi_scan.count;
+    if (count <= 0) {
+        draw_clipped_text(12, list_top + 3, cols, "No scan results yet",
+                          UI_MUTED, UI_CARD);
+    } else {
+        if (s_wifi_sel < 0) {
+            s_wifi_sel = 0;
+        }
+        if (s_wifi_sel >= count) {
+            s_wifi_sel = count - 1;
+        }
+        if (s_wifi_sel < s_wifi_top) {
+            s_wifi_top = s_wifi_sel;
+        }
+        if (s_wifi_sel >= s_wifi_top + rows) {
+            s_wifi_top = s_wifi_sel - rows + 1;
+        }
+        if (s_wifi_top < 0) {
+            s_wifi_top = 0;
+        }
+        int label_cols = (w - 12 - 24 - 12) / 6;
+        if (label_cols < 6) {
+            label_cols = 6;
+        }
+        for (int row = 0; row < rows; row++) {
+            int idx = s_wifi_top + row;
+            if (idx >= count) {
+                break;
+            }
+            int ry = list_top + row * row_h;
+            bool hi = idx == s_wifi_sel;
+            if (hi) {
+                st7735_blend_rect(&s_disp, 10, ry, w - 20, row_h,
+                                  UI_SELECT, 210);
+                st7735_fill_rect(&s_disp, 10, ry, 2, row_h, UI_CYAN);
+            }
+            const wifi_scan_ap_t *ap = &s_wifi_scan.items[idx];
+            bool is_saved = configured && strcmp(saved, ap->ssid) == 0;
+            draw_clipped_text(15, ry + 2, label_cols, ap->ssid,
+                              hi ? UI_TEXT : (is_saved ? UI_CYAN : UI_TEXT),
+                              UI_CARD);
+            const char *tag = ap->authmode == 0 ? "OPEN" : "LOCK";
+            draw_clipped_text(w - 12 - 24, ry + 2, 4, tag,
+                              ap->authmode == 0 ? UI_GREEN : UI_YELLOW,
+                              UI_CARD);
+        }
+    }
+
+    if (touch_available()) {
+        draw_touch_bar(k_wifi_btns, 4);
+    } else {
+        draw_footer("A:SCAN L:MAN B:BACK");
     }
     present_screen();
 }
@@ -1832,6 +2152,7 @@ static void draw_current_screen(void)
         break;
     }
     case SCREEN_SETTINGS: draw_settings_screen(); break;
+    case SCREEN_WIFI:     draw_wifi_screen(); break;
     case SCREEN_GALLERY:  draw_gallery_screen(); break;
     case SCREEN_GALLERY_VIEW: draw_gallery_view_screen(); break;
     case SCREEN_CORES:    draw_cores_screen(); break;
@@ -2077,10 +2398,216 @@ static void settings_adjust(int delta)
 {
     if (s_settings_sel == 0) {
         audio_adjust_volume(delta);
-    } else if (s_disp.bl >= 0) {
+    } else if (s_settings_sel == 1 && s_disp.bl >= 0) {
         brightness_set(s_brightness + delta);
     }
     draw_settings_screen();
+}
+
+/* ---- Settings: WiFi actions -------------------------------------------- */
+
+static void wifi_kbd_reset(void)
+{
+    s_wifi_kbd_row = 0;
+    s_wifi_kbd_col = 0;
+    s_wifi_kbd_page = 0;
+    s_wifi_kbd_shift = false;
+    s_wifi_msg[0] = '\0';
+}
+
+static void open_wifi_screen(void)
+{
+    s_wifi_view = WIFI_VIEW_LIST;
+    s_wifi_msg[0] = '\0';
+    s_wifi_top = 0;
+    if (s_wifi_sel < 0) {
+        s_wifi_sel = 0;
+    }
+    if (s_wifi_sel >= s_wifi_scan.count) {
+        s_wifi_sel = 0;
+    }
+    s_screen = SCREEN_WIFI;
+    draw_wifi_screen();
+}
+
+static void wifi_back_to_settings(void)
+{
+    s_screen = SCREEN_SETTINGS;
+    s_settings_sel = SETTINGS_ROW_WIFI;
+    draw_settings_screen();
+}
+
+static void wifi_edit_insert(char ch)
+{
+    char *buf = s_wifi_view == WIFI_VIEW_SSID ? s_wifi_edit_ssid
+                                              : s_wifi_edit_pass;
+    int max = s_wifi_view == WIFI_VIEW_SSID ? 32 : 64;
+    int len = (int)strlen(buf);
+    if (len >= max) {
+        snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Maximum length %d", max);
+        return;
+    }
+    if (s_wifi_kbd_shift && ch >= 'a' && ch <= 'z') {
+        ch = (char)(ch - 'a' + 'A');
+    }
+    buf[len] = ch;
+    buf[len + 1] = '\0';
+    s_wifi_msg[0] = '\0';
+}
+
+static void wifi_kbd_delete(void)
+{
+    char *buf = s_wifi_view == WIFI_VIEW_SSID ? s_wifi_edit_ssid
+                                              : s_wifi_edit_pass;
+    int len = (int)strlen(buf);
+    if (len > 0) {
+        buf[len - 1] = '\0';
+    }
+    s_wifi_msg[0] = '\0';
+}
+
+static void wifi_kbd_activate(int row, int col)
+{
+    if (row < 0 || row >= WIFI_KBD_ROWS || col < 0 || col >= WIFI_KBD_COLS) {
+        return;
+    }
+    const char (*layout)[WIFI_KBD_COLS + 1] =
+        s_wifi_kbd_page == 0 ? k_wifi_kbd_letters : k_wifi_kbd_symbols;
+    char ch = layout[row][col];
+    if (ch == '\0') {
+        return;
+    }
+    s_wifi_kbd_row = row;
+    s_wifi_kbd_col = col;
+    wifi_edit_insert(ch);
+    draw_wifi_screen();
+}
+
+static void wifi_kbd_submit(void)
+{
+    if (s_wifi_view == WIFI_VIEW_SSID) {
+        if (s_wifi_edit_ssid[0] == '\0') {
+            snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Enter network name");
+            draw_wifi_screen();
+            return;
+        }
+        s_wifi_view = WIFI_VIEW_PASS;
+        s_wifi_edit_pass[0] = '\0';
+        wifi_kbd_reset();
+        draw_wifi_screen();
+        return;
+    }
+    if (s_wifi_view != WIFI_VIEW_PASS) {
+        return;
+    }
+    int plen = (int)strlen(s_wifi_edit_pass);
+    if (plen > 0 && plen < 8) {
+        snprintf(s_wifi_msg, sizeof(s_wifi_msg),
+                 "Password needs 8+ chars");
+        draw_wifi_screen();
+        return;
+    }
+    char ssid[33];
+    snprintf(ssid, sizeof(ssid), "%s", s_wifi_edit_ssid);
+    snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Connecting to %.28s...", ssid);
+    draw_wifi_screen();
+    char ip[16] = "";
+    char err[56] = "";
+    bool ok = wifi_portal_connect_save(ssid, s_wifi_edit_pass, ip,
+                                       sizeof(ip), err, sizeof(err));
+    if (ok) {
+        memset(s_wifi_edit_pass, 0, sizeof(s_wifi_edit_pass));
+        s_wifi_view = WIFI_VIEW_LIST;
+        if (ip[0] != '\0') {
+            snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Joined %.28s %.15s",
+                     ssid, ip);
+        } else {
+            snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Saved %.32s", ssid);
+        }
+    } else {
+        snprintf(s_wifi_msg, sizeof(s_wifi_msg), "%.55s",
+                 err[0] != '\0' ? err : "WiFi join failed");
+    }
+    draw_wifi_screen();
+}
+
+static void wifi_select_network(int idx)
+{
+    if (idx < 0 || idx >= s_wifi_scan.count) {
+        return;
+    }
+    s_wifi_sel = idx;
+    snprintf(s_wifi_edit_ssid, sizeof(s_wifi_edit_ssid), "%s",
+             s_wifi_scan.items[idx].ssid);
+    s_wifi_edit_pass[0] = '\0';
+    wifi_kbd_reset();
+    s_wifi_view = WIFI_VIEW_PASS;
+    draw_wifi_screen();
+}
+
+static void wifi_start_manual(void)
+{
+    char saved[33] = "";
+    if (wifi_portal_get_saved(saved, sizeof(saved), NULL)) {
+        snprintf(s_wifi_edit_ssid, sizeof(s_wifi_edit_ssid), "%s", saved);
+    } else {
+        s_wifi_edit_ssid[0] = '\0';
+    }
+    s_wifi_edit_pass[0] = '\0';
+    wifi_kbd_reset();
+    s_wifi_view = WIFI_VIEW_SSID;
+    draw_wifi_screen();
+}
+
+static void wifi_list_scan(void)
+{
+    snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Scanning...");
+    draw_wifi_screen();
+    wifi_scan_list_t list;
+    char err[48] = "";
+    if (wifi_portal_scan(&list, err, sizeof(err))) {
+        s_wifi_scan = list;
+        s_wifi_sel = 0;
+        s_wifi_top = 0;
+        if (list.count > 0) {
+            snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Found %d networks",
+                     list.count);
+        } else {
+            snprintf(s_wifi_msg, sizeof(s_wifi_msg), "No networks found");
+        }
+    } else {
+        snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Scan: %.50s",
+                 err[0] != '\0' ? err : "failed");
+    }
+    draw_wifi_screen();
+}
+
+static void wifi_list_forget(void)
+{
+    char err[48] = "";
+    if (wifi_portal_forget(err, sizeof(err))) {
+        snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Saved WiFi cleared");
+    } else {
+        snprintf(s_wifi_msg, sizeof(s_wifi_msg), "Forget: %.45s",
+                 err[0] != '\0' ? err : "failed");
+    }
+    draw_wifi_screen();
+}
+
+static int wifi_list_row_at(int y)
+{
+    int list_top = 46;
+    int row_h = s_disp.width < 200 ? 14 : 15;
+    int rows = (content_bottom() - list_top) / row_h;
+    if (y < list_top || y >= content_bottom()) {
+        return -1;
+    }
+    int row = (y - list_top) / row_h;
+    int idx = s_wifi_top + row;
+    if (row < 0 || row >= rows || idx >= s_wifi_scan.count) {
+        return -1;
+    }
+    return idx;
 }
 
 static void gallery_scan_list(void)
@@ -2216,7 +2743,8 @@ static void handle_sd_loss(void)
         s_screen = SCREEN_GALLERY;
         draw_gallery_screen();
     } else if (s_screen == SCREEN_CORES ||
-               s_screen == SCREEN_CORE_DETAIL) {
+               s_screen == SCREEN_CORE_DETAIL ||
+               s_screen == SCREEN_WIFI) {
         s_screen = SCREEN_HOME;
         draw_home_screen();
     }
@@ -2401,7 +2929,73 @@ static void handle_touch(int x, int y)
         int row = settings_row_at(y);
         if (row >= 0) {
             s_settings_sel = row;
+            if (row == SETTINGS_ROW_WIFI) {
+                open_wifi_screen();
+                return;
+            }
             draw_settings_screen();
+        }
+        break;
+    }
+    case SCREEN_WIFI: {
+        if (s_wifi_view == WIFI_VIEW_LIST) {
+            int b = touch_bar_hit(x, y, 4);
+            if (b == 0) {
+                wifi_list_scan();
+                return;
+            }
+            if (b == 1) {
+                wifi_start_manual();
+                return;
+            }
+            if (b == 2) {
+                wifi_list_forget();
+                return;
+            }
+            if (b == 3) {
+                wifi_back_to_settings();
+                return;
+            }
+            int idx = wifi_list_row_at(y);
+            if (idx >= 0) {
+                wifi_select_network(idx);
+            }
+        } else {
+            int b = touch_bar_hit(x, y, 6);
+            if (b == 0) {
+                s_wifi_kbd_shift = !s_wifi_kbd_shift;
+                draw_wifi_screen();
+                return;
+            }
+            if (b == 1) {
+                s_wifi_kbd_page = s_wifi_kbd_page == 0 ? 1 : 0;
+                draw_wifi_screen();
+                return;
+            }
+            if (b == 2) {
+                wifi_kbd_delete();
+                draw_wifi_screen();
+                return;
+            }
+            if (b == 3) {
+                wifi_edit_insert(' ');
+                draw_wifi_screen();
+                return;
+            }
+            if (b == 4) {
+                wifi_kbd_submit();
+                return;
+            }
+            if (b == 5) {
+                s_wifi_view = WIFI_VIEW_LIST;
+                s_wifi_msg[0] = '\0';
+                draw_wifi_screen();
+                return;
+            }
+            int krow = 0, kcol = 0;
+            if (wifi_kbd_key_at(x, y, &krow, &kcol)) {
+                wifi_kbd_activate(krow, kcol);
+            }
         }
         break;
     }
@@ -2854,9 +3448,63 @@ void app_main(void)
                     settings_adjust(-BRIGHTNESS_STEP);
                 } else if (ev == BTN_RIGHT || ev == BTN_R) {
                     settings_adjust(BRIGHTNESS_STEP);
+                } else if ((ev == BTN_A || ev == BTN_START) &&
+                           s_settings_sel == SETTINGS_ROW_WIFI) {
+                    open_wifi_screen();
                 } else if (ev == BTN_B || ev == BTN_SELECT) {
                     s_screen = SCREEN_HOME;
                     draw_home_screen();
+                }
+                break;
+
+            case SCREEN_WIFI:
+                if (s_wifi_view == WIFI_VIEW_LIST) {
+                    int count = s_wifi_scan.count;
+                    if (ev == BTN_UP && count > 0) {
+                        s_wifi_sel = (s_wifi_sel + count - 1) % count;
+                        s_wifi_msg[0] = '\0';
+                        draw_wifi_screen();
+                    } else if (ev == BTN_DOWN && count > 0) {
+                        s_wifi_sel = (s_wifi_sel + 1) % count;
+                        s_wifi_msg[0] = '\0';
+                        draw_wifi_screen();
+                    } else if ((ev == BTN_A || ev == BTN_START) && count > 0) {
+                        wifi_select_network(s_wifi_sel);
+                    } else if (ev == BTN_SELECT || ev == BTN_R) {
+                        wifi_list_scan();
+                    } else if (ev == BTN_L) {
+                        wifi_start_manual();
+                    } else if (ev == BTN_B) {
+                        wifi_back_to_settings();
+                    }
+                } else {
+                    if (ev == BTN_UP) {
+                        s_wifi_kbd_row = (s_wifi_kbd_row + WIFI_KBD_ROWS - 1) %
+                                         WIFI_KBD_ROWS;
+                        draw_wifi_screen();
+                    } else if (ev == BTN_DOWN) {
+                        s_wifi_kbd_row = (s_wifi_kbd_row + 1) % WIFI_KBD_ROWS;
+                        draw_wifi_screen();
+                    } else if (ev == BTN_LEFT) {
+                        s_wifi_kbd_col = (s_wifi_kbd_col + WIFI_KBD_COLS - 1) %
+                                         WIFI_KBD_COLS;
+                        draw_wifi_screen();
+                    } else if (ev == BTN_RIGHT) {
+                        s_wifi_kbd_col = (s_wifi_kbd_col + 1) % WIFI_KBD_COLS;
+                        draw_wifi_screen();
+                    } else if (ev == BTN_A || ev == BTN_START) {
+                        wifi_kbd_activate(s_wifi_kbd_row, s_wifi_kbd_col);
+                    } else if (ev == BTN_SELECT || ev == BTN_L) {
+                        wifi_kbd_delete();
+                        draw_wifi_screen();
+                    } else if (ev == BTN_R) {
+                        s_wifi_kbd_shift = !s_wifi_kbd_shift;
+                        draw_wifi_screen();
+                    } else if (ev == BTN_B) {
+                        s_wifi_view = WIFI_VIEW_LIST;
+                        s_wifi_msg[0] = '\0';
+                        draw_wifi_screen();
+                    }
                 }
                 break;
 

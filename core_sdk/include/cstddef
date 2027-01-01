@@ -1,0 +1,8 @@
+#ifndef CORE_CSTDDEF_H
+#define CORE_CSTDDEF_H
+#include <stddef.h>
+namespace std {
+using ::size_t;
+using ::ptrdiff_t;
+}
+#endif

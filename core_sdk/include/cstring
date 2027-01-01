@@ -1,0 +1,25 @@
+#ifndef CORE_CSTRING_H
+#define CORE_CSTRING_H
+#include <string.h>
+namespace std {
+using ::memcpy;
+using ::memmove;
+using ::memset;
+using ::memcmp;
+using ::memchr;
+using ::strlen;
+using ::strnlen;
+using ::strcpy;
+using ::strncpy;
+using ::strcat;
+using ::strncat;
+using ::strcmp;
+using ::strncmp;
+using ::strcasecmp;
+using ::strncasecmp;
+using ::strchr;
+using ::strrchr;
+using ::strstr;
+using ::strdup;
+}
+#endif

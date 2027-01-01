@@ -3,6 +3,23 @@
   "cores": [
     {
       "abi": 1,
+      "id": "nofrendo",
+      "name": "Nofrendo NES",
+      "version": "1.0.0",
+      "description": "NES / Famicom emulator with battery saves and audio",
+      "fps_milli": 60000,
+      "systems": [
+        "nes"
+      ],
+      "extensions": [
+        ".nes"
+      ],
+      "url": "nofrendo.core.zip",
+      "sha256": "7fbd840c74ba3ac149ca0ebff828bceba5409ae0d9c011f74404abed798685f8",
+      "size": 83532
+    },
+    {
+      "abi": 1,
       "id": "peanut-gb",
       "name": "Peanut-GB",
       "version": "1.0.0",
@@ -17,8 +34,47 @@
         ".gbc"
       ],
       "url": "peanut-gb.core.zip",
-      "sha256": "74d778894b79c6c3c18874325b16ebff49fe7a3de98c3b50f96c568b9899a82d",
-      "size": 12305
+      "sha256": "54fcc4a88c4e6be349245b7d324bfc66d36aa3d90034bfe5cf879ebddac7ea39",
+      "size": 11519
+    },
+    {
+      "abi": 1,
+      "id": "smsplus",
+      "name": "SMS Plus",
+      "version": "1.0.0",
+      "description": "Sega Master System, Game Gear and SG-1000 emulator",
+      "fps_milli": 60000,
+      "systems": [
+        "sms",
+        "gg",
+        "sg1000"
+      ],
+      "extensions": [
+        ".sms",
+        ".gg",
+        ".sg"
+      ],
+      "url": "smsplus.core.zip",
+      "sha256": "a4f77211b4c1db2271ce482543752dfc2e1529f211c8a0b659dd59b0d56416c4",
+      "size": 52565
+    },
+    {
+      "abi": 1,
+      "id": "stella",
+      "name": "Stella A2600",
+      "version": "1.0.0",
+      "description": "Atari 2600 VCS emulator",
+      "fps_milli": 59920,
+      "systems": [
+        "a2600"
+      ],
+      "extensions": [
+        ".a26",
+        ".bin"
+      ],
+      "url": "stella.core.zip",
+      "sha256": "f51e9cfdab40360bcb8d64a02f3509450a3dd4be55f7b765705ed1fd3ff44565",
+      "size": 101054
     }
   ]
 }

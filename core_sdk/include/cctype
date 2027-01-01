@@ -1,0 +1,18 @@
+#ifndef CORE_CCTYPE_H
+#define CORE_CCTYPE_H
+#include <ctype.h>
+namespace std {
+using ::isdigit;
+using ::isxdigit;
+using ::isalpha;
+using ::isalnum;
+using ::isspace;
+using ::isupper;
+using ::islower;
+using ::isprint;
+using ::ispunct;
+using ::iscntrl;
+using ::tolower;
+using ::toupper;
+}
+#endif

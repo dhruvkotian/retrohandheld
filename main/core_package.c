@@ -998,6 +998,21 @@ const char *core_system_for_file(const char *filename)
     if (strcasecmp(dot, ".gb") == 0) {
         return "GB";
     }
+    if (strcasecmp(dot, ".nes") == 0) {
+        return "NES";
+    }
+    if (strcasecmp(dot, ".sms") == 0) {
+        return "SMS";
+    }
+    if (strcasecmp(dot, ".gg") == 0) {
+        return "GG";
+    }
+    if (strcasecmp(dot, ".sg") == 0) {
+        return "SG-1000";
+    }
+    if (strcasecmp(dot, ".a26") == 0 || strcasecmp(dot, ".bin") == 0) {
+        return "A2600";
+    }
     return "?";
 }
 

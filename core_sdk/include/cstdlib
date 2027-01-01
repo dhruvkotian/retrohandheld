@@ -1,0 +1,23 @@
+#ifndef CORE_CSTDLIB_H
+#define CORE_CSTDLIB_H
+#include <stdlib.h>
+namespace std {
+using ::size_t;
+using ::malloc;
+using ::calloc;
+using ::realloc;
+using ::free;
+using ::abort;
+using ::exit;
+using ::abs;
+using ::labs;
+using ::atoi;
+using ::atol;
+using ::atof;
+using ::strtol;
+using ::strtoul;
+using ::rand;
+using ::srand;
+using ::qsort;
+}
+#endif

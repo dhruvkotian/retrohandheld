@@ -51,7 +51,9 @@ static int has_suffix_ci(const char *name, const char *suffix)
 
 static bool rom_extension(const char *name, char *ext, size_t ext_len)
 {
-    static const char *const allowed[] = {".gba", ".gbc", ".gb"};
+    static const char *const allowed[] = {".gba", ".gbc", ".gb", ".nes",
+                                          ".sms", ".gg",  ".sg", ".a26",
+                                          ".bin"};
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
         if (has_suffix_ci(name, allowed[i])) {
             if (ext != NULL && ext_len > 0) {
