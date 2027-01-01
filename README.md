@@ -7,7 +7,7 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 - Browser web flasher (ESP Web Tools) and one-command `esptool` script
 - ROM browser with menu/detail screens and launch preview
 - Save files, save states, cheats, latched fast-forward, in-game pause menu
-- WiFi ROM uploader (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
+- WiFi ROM uploader with on-screen QR code (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
 - No-SD fallback: upload and play a ROM directly from internal flash
 - Configurable board profile (display controller, pins, touch, WiFi) via Kconfig
 
@@ -80,8 +80,11 @@ IP; if association fails it falls back to `ESP32-GBA`. ESP32-S3 supports
 
 Uploads go to `/roms/` on the SD card when mounted, otherwise they stream
 directly into the internal flash ROM partition (one ROM at a time; uploading
-a new one replaces the previous flash ROM). The portal also shows storage
-status, lists ROMs, and supports deleting uploaded files.
+a new one replaces the previous flash ROM). If a card is inserted after boot,
+the uploader tries once more to mount it before falling back to internal
+flash. The portal screen shows the upload URL as a scannable QR code (plus
+the plain URL), storage status, upload progress, and supports listing and
+deleting uploaded files.
 
 ### Controls
 
@@ -118,8 +121,10 @@ touch wiring, plus pin defaults and remapping notes.
 > **Performance note:** a 480×320 RGB565 frame is 300 KB. Over a single SPI
 > link at 40 MHz the theoretical ceiling is ~16 fps (about 20–30 fps at
 > 80 MHz before overhead), so the 4.0" profile is best suited to lighter games
-> or partial-update work, not full-speed 60 fps. The 160×128 profile uses a
-> direct scanline path and reaches ~60 fps.
+> or partial-update work, not full-speed 60 fps. The animated menus redraw
+> and flush only the wave band, and the PSRAM framebuffer is streamed through
+> double-buffered internal DMA staging. The 160×128 profile uses a direct
+> scanline path and reaches ~60 fps.
 
 ## Build from source
 

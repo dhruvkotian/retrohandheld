@@ -83,7 +83,11 @@ used for menu/detail navigation.
 | PENIRQ | Optional, default `-1` (polling) — any free GPIO |
 
 Calibration options: `CONFIG_BOARD_TOUCH_SWAP_XY`,
-`CONFIG_BOARD_TOUCH_INVERT_X`, `CONFIG_BOARD_TOUCH_INVERT_Y`. GPIO39–42 are
+`CONFIG_BOARD_TOUCH_INVERT_X`, `CONFIG_BOARD_TOUCH_INVERT_Y`. The `st7796s`
+profile enables all three for the tested 4.0" module (panel rotated/mirrored
+relative to the display). Touch is used for the on-screen bottom buttons
+(`UP/DOWN/OPEN/RESCAN/WIFI`, `PLAY/BACK`, `RETRY/WIFI`, `EXIT/RESCAN`) and
+for tapping ROM rows directly; PENIRQ is not required. GPIO39–42 are
 JTAG pins; they are fine for touch as long as an external JTAG probe is not
 attached. Avoid reusing pins already assigned to buttons, SD CS, or LCD
 control.
@@ -104,7 +108,9 @@ Notes:
 - The card is optional: without a working SD card the firmware still boots,
   can play a ROM uploaded into internal flash, and starts the WiFi uploader
   automatically when no flash ROM is present.
-- Firmware initialises the card at 10 MHz and retries the mount up to 5 times.
+- Firmware probes at 400 kHz, switches to 10 MHz after initialisation, and
+  retries the mount up to 8 times with progressive backoff. Mount and VFS
+  accesses hold the shared SPI2 lock so they never overlap a display flush.
 
 ## Buttons
 
@@ -195,6 +201,8 @@ board configuration. Do not commit a personal `sdkconfig`.
 
 - Prebuilt firmware starts a SoftAP named `ESP32-GBA` (password
   `retrohandheld`) at <http://192.168.4.1/> when the portal is opened.
+- The portal screen renders a QR code for the current upload URL alongside
+  the plain URL, so a phone can open the uploader without typing the IP.
 - To join an existing 2.4 GHz network instead, set
   `CONFIG_BOARD_WIFI_STA_SSID` / `CONFIG_BOARD_WIFI_STA_PASS` in menuconfig
   before building. The portal prefers station mode and falls back to the

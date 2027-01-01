@@ -1,5 +1,6 @@
 #include "sd_card.h"
 #include "board_pins.h"
+#include "st7735.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -47,26 +48,8 @@ static int rom_compare(const void *a, const void *b)
     return strcasecmp(ra->name, rb->name);
 }
 
-esp_err_t sd_card_mount(sdmmc_card_t **out_card)
+static void sd_bus_prepare(void)
 {
-    s_mounted = false;
-    esp_vfs_fat_sdmmc_mount_config_t mount_config = {
-        .format_if_mount_failed = false,
-        .max_files = 8,
-        .allocation_unit_size = 16 * 1024,
-    };
-
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot = SPI2_HOST;
-    host.max_freq_khz = 10000; // conservative for bring-up; can raise later
-
-    sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_config.gpio_cs = PIN_SD_CS;
-    slot_config.host_id = SPI2_HOST;
-
-    sdmmc_card_t *card = NULL;
-    esp_err_t ret = ESP_FAIL;
-
     // Keep SD CS deselected and give MISO a defined idle level.  Without a
     // pull-up, a loose jumper leaves MISO floating and cards fail to answer.
     gpio_config_t cs_cfg = {
@@ -79,12 +62,43 @@ esp_err_t sd_card_mount(sdmmc_card_t **out_card)
     gpio_config(&cs_cfg);
     gpio_set_level(PIN_SD_CS, 1);
     gpio_set_pull_mode(PIN_SPI_MISO, GPIO_PULLUP_ONLY);
+}
+
+esp_err_t sd_card_mount(sdmmc_card_t **out_card)
+{
+    // The display shares SPI2 and can leave an async DMA transfer pending.
+    // Serialize the whole mount sequence so card commands never interleave
+    // with LCD traffic (recursive lock: callers may already hold it).
+    st7735_bus_lock();
+    s_mounted = false;
+
+    esp_vfs_fat_sdmmc_mount_config_t mount_config = {
+        .format_if_mount_failed = false,
+        .max_files = 8,
+        .allocation_unit_size = 16 * 1024,
+    };
+
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = SPI2_HOST;
+    // SDSPI probes at 400 kHz and switches to max_freq_khz after init.
+    // 10 MHz is safer than 20 MHz on the shared breadboard SPI bus.
+    host.max_freq_khz = 10000;
+
+    sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
+    slot_config.gpio_cs = PIN_SD_CS;
+    slot_config.host_id = SPI2_HOST;
+
+    sdmmc_card_t *card = NULL;
+    esp_err_t ret = ESP_FAIL;
 
     // Give the card time to finish its own power-on reset after the display
     // initialisation has already run.
-    vTaskDelay(pdMS_TO_TICKS(200));
+    sd_bus_prepare();
+    vTaskDelay(pdMS_TO_TICKS(250));
 
-    for (int attempt = 1; attempt <= 5; attempt++) {
+    const int max_attempts = 8;
+    for (int attempt = 1; attempt <= max_attempts; attempt++) {
+        sd_bus_prepare();
         ret = esp_vfs_fat_sdspi_mount(SD_MOUNT_POINT, &host, &slot_config,
                                       &mount_config, &card);
         if (ret == ESP_OK) {
@@ -94,21 +108,31 @@ esp_err_t sd_card_mount(sdmmc_card_t **out_card)
             if (out_card != NULL) {
                 *out_card = card;
             }
+            st7735_bus_unlock();
             return ESP_OK;
         }
         ESP_LOGW(TAG, "mount attempt %d/%d failed: %s (0x%x)",
-                 attempt, 5, esp_err_to_name(ret), ret);
-        vTaskDelay(pdMS_TO_TICKS(200));
+                 attempt, max_attempts, esp_err_to_name(ret), ret);
+        // Keep CS high between attempts so a half-selected card cannot latch
+        // stray clocks.  Back off progressively for contact/power settling.
+        sd_bus_prepare();
+        if (attempt < max_attempts) {
+            vTaskDelay(pdMS_TO_TICKS(120 + attempt * 40));
+        }
     }
 
-    ESP_LOGE(TAG, "mount failed: %s (0x%x)", esp_err_to_name(ret), ret);
+    ESP_LOGE(TAG, "mount failed after %d attempts: %s (0x%x)",
+             max_attempts, esp_err_to_name(ret), ret);
+    st7735_bus_unlock();
     return ret;
 }
 
 esp_err_t sd_card_info(uint64_t *total_bytes, uint64_t *free_bytes)
 {
     uint64_t total = 0, free_space = 0;
+    st7735_bus_lock();
     esp_err_t ret = esp_vfs_fat_info(SD_MOUNT_POINT, &total, &free_space);
+    st7735_bus_unlock();
     if (ret == ESP_OK) {
         if (total_bytes != NULL) {
             *total_bytes = total;
@@ -127,6 +151,7 @@ int rom_list_scan(rom_list_t *list)
     }
     memset(list, 0, sizeof(*list));
 
+    st7735_bus_lock();
     (void)mkdir(SD_MOUNT_POINT "/roms", 0775);
     (void)mkdir(SD_MOUNT_POINT "/saves", 0775);
 
@@ -134,6 +159,7 @@ int rom_list_scan(rom_list_t *list)
     DIR *dir = opendir(dir_path);
     if (dir == NULL) {
         ESP_LOGE(TAG, "cannot open %s", dir_path);
+        st7735_bus_unlock();
         return -1;
     }
 
@@ -162,6 +188,7 @@ int rom_list_scan(rom_list_t *list)
         }
     }
     closedir(dir);
+    st7735_bus_unlock();
 
     qsort(list->items, (size_t)list->count, sizeof(list->items[0]), rom_compare);
 

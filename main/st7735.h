@@ -38,8 +38,11 @@ typedef struct {
     bool bgr;
     bool invert;
     bool fb_external;      // framebuffer lives in PSRAM
-    uint8_t *tx_stage;     // internal DMA bounce buffer for PSRAM fb
+    uint8_t *tx_stage[2];  // double internal DMA bounce buffers for PSRAM fb
     size_t tx_stage_size;
+    bool clip_on;          // optional logical row clip for partial redraws
+    int clip_y0;
+    int clip_y1;
 } st7735_t;
 
 /* Legacy initializer: original ST7735 160x128 panel. */
@@ -53,12 +56,20 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
 
 void st7735_set_rotation(st7735_t *d, uint8_t rotation);
 
+void st7735_set_clip_rows(st7735_t *d, int y0, int y1);
+void st7735_clear_clip(st7735_t *d);
+
 void st7735_fill(st7735_t *d, uint16_t color);
 void st7735_fill_rect(st7735_t *d, int x, int y, int w, int h, uint16_t color);
 void st7735_draw_char(st7735_t *d, int x, int y, char ch,
                       uint16_t fg, uint16_t bg, int scale);
 void st7735_draw_text(st7735_t *d, int x, int y, const char *text,
                       uint16_t fg, uint16_t bg, int scale);
+/* Draw text/rect while keeping the existing pixels visible around/through. */
+void st7735_draw_text_trans(st7735_t *d, int x, int y, const char *text,
+                            uint16_t fg, int scale);
+void st7735_blend_rect(st7735_t *d, int x, int y, int w, int h,
+                       uint16_t color, uint8_t alpha);
 void st7735_flush(st7735_t *d);
 
 // Flush a horizontal band of full-width physical rows starting at y.

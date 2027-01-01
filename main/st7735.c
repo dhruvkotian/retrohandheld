@@ -275,13 +275,19 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
                                          MALLOC_CAP_8BIT);
         }
         d->tx_stage_size = 16384;
-        d->tx_stage = heap_caps_malloc(d->tx_stage_size,
-                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
-                                           MALLOC_CAP_8BIT);
-        if (d->tx_stage == NULL) {
+        for (int i = 0; i < 2; i++) {
+            d->tx_stage[i] = heap_caps_malloc(
+                d->tx_stage_size,
+                MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        }
+        if (d->tx_stage[0] == NULL || d->tx_stage[1] == NULL) {
             ESP_LOGE(TAG, "display bounce buffer alloc failed");
             free(d->fb);
             d->fb = NULL;
+            free(d->tx_stage[0]);
+            free(d->tx_stage[1]);
+            d->tx_stage[0] = NULL;
+            d->tx_stage[1] = NULL;
             return ESP_ERR_NO_MEM;
         }
     } else {
@@ -296,14 +302,19 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             d->fb_external = (d->fb != NULL);
             d->tx_stage_size = 16384;
-            d->tx_stage = heap_caps_malloc(d->tx_stage_size,
-                                           MALLOC_CAP_INTERNAL |
-                                               MALLOC_CAP_DMA |
-                                               MALLOC_CAP_8BIT);
-            if (d->tx_stage == NULL) {
+            for (int i = 0; i < 2; i++) {
+                d->tx_stage[i] = heap_caps_malloc(
+                    d->tx_stage_size,
+                    MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+            }
+            if (d->tx_stage[0] == NULL || d->tx_stage[1] == NULL) {
                 ESP_LOGE(TAG, "display bounce buffer alloc failed");
                 free(d->fb);
                 d->fb = NULL;
+                free(d->tx_stage[0]);
+                free(d->tx_stage[1]);
+                d->tx_stage[0] = NULL;
+                d->tx_stage[1] = NULL;
                 return ESP_ERR_NO_MEM;
             }
         }
@@ -352,8 +363,10 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
         ESP_LOGE(TAG, "spi_bus_add_device failed: %s", esp_err_to_name(ret));
         free(d->fb);
         d->fb = NULL;
-        free(d->tx_stage);
-        d->tx_stage = NULL;
+        free(d->tx_stage[0]);
+        free(d->tx_stage[1]);
+        d->tx_stage[0] = NULL;
+        d->tx_stage[1] = NULL;
         return ret;
     }
 
@@ -439,12 +452,38 @@ void st7735_set_rotation(st7735_t *d, uint8_t rotation)
     write_cmd(d, CMD_MADCTL, &madctl, 1);
 }
 
+void st7735_set_clip_rows(st7735_t *d, int y0, int y1)
+{
+    if (d == NULL) {
+        return;
+    }
+    if (y0 < 0) y0 = 0;
+    if (y1 > (int)d->height) y1 = (int)d->height;
+    if (y1 < y0) y1 = y0;
+    d->clip_on = true;
+    d->clip_y0 = y0;
+    d->clip_y1 = y1;
+}
+
+void st7735_clear_clip(st7735_t *d)
+{
+    if (d != NULL) {
+        d->clip_on = false;
+    }
+}
+
 void st7735_fill(st7735_t *d, uint16_t color)
 {
     uint16_t c = bswap16(color);
     uint32_t n = (uint32_t)d->panel_width * d->panel_height;
-    for (uint32_t i = 0; i < n; i++) {
-        d->fb[i] = c;
+    uint32_t n2 = n / 2;
+    uint32_t c2 = (uint32_t)c | ((uint32_t)c << 16);
+    uint32_t *p32 = (uint32_t *)d->fb;
+    for (uint32_t i = 0; i < n2; i++) {
+        p32[i] = c2;
+    }
+    if (n & 1) {
+        d->fb[n - 1] = c;
     }
 }
 
@@ -454,6 +493,10 @@ void st7735_fill_rect(st7735_t *d, int x, int y, int w, int h, uint16_t color)
     if (y < 0) { h += y; y = 0; }
     if (x + w > d->width)  { w = d->width - x; }
     if (y + h > d->height) { h = d->height - y; }
+    if (d->clip_on) {
+        if (y < d->clip_y0) { h -= d->clip_y0 - y; y = d->clip_y0; }
+        if (y + h > d->clip_y1) { h = d->clip_y1 - y; }
+    }
     if (w <= 0 || h <= 0) {
         return;
     }
@@ -464,6 +507,17 @@ void st7735_fill_rect(st7735_t *d, int x, int y, int w, int h, uint16_t color)
     const int ph = h * s;
     const int stride = d->panel_width;
     uint16_t c = bswap16(color);
+    if ((px & 1) == 0 && (pw & 1) == 0) {
+        uint32_t c2 = (uint32_t)c | ((uint32_t)c << 16);
+        const int words = pw / 2;
+        for (int row = 0; row < ph; row++) {
+            uint32_t *p = (uint32_t *)&d->fb[(py + row) * stride + px];
+            for (int col = 0; col < words; col++) {
+                p[col] = c2;
+            }
+        }
+        return;
+    }
     for (int row = 0; row < ph; row++) {
         uint16_t *p = &d->fb[(py + row) * stride + px];
         for (int col = 0; col < pw; col++) {
@@ -535,15 +589,45 @@ static void flush_rows_staged(st7735_t *d, int y, int rows)
                        (size_t)y * d->panel_width * 2;
     cs_low(d);
     dc_data(d);
+
+    spi_transaction_t tx[2];
+    memset(tx, 0, sizeof(tx));
+    bool busy[2] = {false, false};
+    int pending = 0;
     size_t off = 0;
+    int idx = 0;
     while (off < total) {
+        if (busy[idx]) {
+            /* Slots alternate and are reused in order, so the oldest queued
+             * transaction is always this slot. */
+            spi_transaction_t *done = NULL;
+            ESP_ERROR_CHECK(spi_device_get_trans_result(d->spi, &done,
+                                                        portMAX_DELAY));
+            busy[idx] = false;
+            pending--;
+        }
         size_t n = total - off;
         if (n > d->tx_stage_size) {
             n = d->tx_stage_size;
         }
-        memcpy(d->tx_stage, p + off, n);
-        spi_tx_dma(d, d->tx_stage, n);
+        memcpy(d->tx_stage[idx], p + off, n);
+        /* spi_master fills rxlength on first use in full-duplex mode, so
+         * clear the reusable descriptor before every queued chunk. */
+        memset(&tx[idx], 0, sizeof(tx[idx]));
+        tx[idx].length = n * 8;
+        tx[idx].tx_buffer = d->tx_stage[idx];
+        ESP_ERROR_CHECK(spi_device_queue_trans(d->spi, &tx[idx],
+                                               portMAX_DELAY));
+        busy[idx] = true;
+        pending++;
         off += n;
+        idx ^= 1;
+    }
+    while (pending > 0) {
+        spi_transaction_t *done = NULL;
+        ESP_ERROR_CHECK(spi_device_get_trans_result(d->spi, &done,
+                                                    portMAX_DELAY));
+        pending--;
     }
     cs_high(d);
     st7735_bus_unlock();
@@ -677,6 +761,102 @@ void st7735_flush_wait(void)
 {
     st7735_bus_lock();
     st7735_bus_unlock();
+}
+
+void st7735_draw_text_trans(st7735_t *d, int x, int y, const char *text,
+                            uint16_t fg, int scale)
+{
+    if (scale < 1) {
+        scale = 1;
+    }
+    int cx = x;
+    while (*text) {
+        if (*text == '\n') {
+            cx = x;
+            y += 8 * scale;
+            text++;
+            continue;
+        }
+        unsigned char ch = (unsigned char)*text;
+        if (ch >= 128) {
+            ch = '?';
+        }
+        for (int col = 0; col < 5; col++) {
+            uint8_t line = font[ch * 5 + col];
+            for (int row = 0; row < 8; row++) {
+                if (line & 0x01) {
+                    st7735_fill_rect(d, cx + col * scale, y + row * scale,
+                                     scale, scale, fg);
+                }
+                line >>= 1;
+            }
+        }
+        cx += 6 * scale;
+        text++;
+    }
+}
+
+void st7735_blend_rect(st7735_t *d, int x, int y, int w, int h,
+                       uint16_t color, uint8_t alpha)
+{
+    if (alpha == 0 || w <= 0 || h <= 0) {
+        return;
+    }
+    if (alpha == 255) {
+        st7735_fill_rect(d, x, y, w, h, color);
+        return;
+    }
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > d->width)  { w = d->width - x; }
+    if (y + h > d->height) { h = d->height - y; }
+    if (d->clip_on) {
+        if (y < d->clip_y0) { h -= d->clip_y0 - y; y = d->clip_y0; }
+        if (y + h > d->clip_y1) { h = d->clip_y1 - y; }
+    }
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    const int s = d->ui_scale;
+    const int px = x * s;
+    const int py = y * s;
+    const int pw = w * s;
+    const int ph = h * s;
+    const int stride = d->panel_width;
+    const int sr = (color >> 11) & 0x1F;
+    const int sg = (color >> 5) & 0x3F;
+    const int sb = color & 0x1F;
+    const int a = alpha;
+    const int inv = 256 - a;
+    for (int row = 0; row < ph; row++) {
+        uint16_t *p = &d->fb[(py + row) * stride + px];
+        int col = 0;
+        if ((px & 1) == 0) {
+            for (; col + 1 < pw; col += 2) {
+                uint16_t raw0 = __builtin_bswap16(p[col]);
+                uint16_t raw1 = __builtin_bswap16(p[col + 1]);
+                int r0 = (sr * a + ((raw0 >> 11) & 0x1F) * inv) >> 8;
+                int g0 = (sg * a + ((raw0 >> 5) & 0x3F) * inv) >> 8;
+                int b0 = (sb * a + (raw0 & 0x1F) * inv) >> 8;
+                int r1 = (sr * a + ((raw1 >> 11) & 0x1F) * inv) >> 8;
+                int g1 = (sg * a + ((raw1 >> 5) & 0x3F) * inv) >> 8;
+                int b1 = (sb * a + (raw1 & 0x1F) * inv) >> 8;
+                uint32_t o0 = __builtin_bswap16(
+                    (uint16_t)((r0 << 11) | (g0 << 5) | b0));
+                uint32_t o1 = __builtin_bswap16(
+                    (uint16_t)((r1 << 11) | (g1 << 5) | b1));
+                *(uint32_t *)&p[col] = o0 | (o1 << 16);
+            }
+        }
+        for (; col < pw; col++) {
+            uint16_t raw = __builtin_bswap16(p[col]);
+            int r = (sr * a + ((raw >> 11) & 0x1F) * inv) >> 8;
+            int g = (sg * a + ((raw >> 5) & 0x3F) * inv) >> 8;
+            int b = (sb * a + (raw & 0x1F) * inv) >> 8;
+            p[col] = __builtin_bswap16(
+                (uint16_t)((r << 11) | (g << 5) | b));
+        }
+    }
 }
 
 void st7735_flush(st7735_t *d)

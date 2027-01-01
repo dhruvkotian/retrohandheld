@@ -587,6 +587,7 @@ static esp_err_t upload_post_handler(httpd_req_t *req)
                          "{\"ok\":false,\"error\":\"Upload already in progress\"}");
     }
     s_status.uploading = true;
+    s_status.sd_present = sd;
     s_status.to_flash = !sd;
     s_status.received = 0;
     s_status.total = (uint32_t)req->content_len;
@@ -594,6 +595,25 @@ static esp_err_t upload_post_handler(httpd_req_t *req)
     s_status.last_ok = false;
     s_status.last_message[0] = '\0';
     snprintf(s_status.filename, sizeof(s_status.filename), "%s", name);
+    status_unlock();
+
+    if (!sd) {
+        /* A card inserted after boot (or a marginal contact) can still be
+         * picked up here; prefer SD whenever it can be mounted. */
+        esp_err_t mount_err = sd_card_mount(NULL);
+        if (mount_err == ESP_OK) {
+            sd = true;
+            status_lock();
+            s_status.sd_present = true;
+            s_status.to_flash = false;
+            status_unlock();
+            ESP_LOGI(TAG, "SD mounted for upload");
+        }
+    }
+
+    status_lock();
+    s_status.sd_present = sd;
+    s_status.to_flash = !sd;
     status_unlock();
 
     ESP_LOGI(TAG, "upload start: %s (%u bytes) -> %s", name,
@@ -921,4 +941,5 @@ void wifi_portal_get_status(wifi_portal_status_t *out)
     status_lock();
     *out = s_status;
     status_unlock();
+    out->sd_present = sd_card_is_mounted();
 }

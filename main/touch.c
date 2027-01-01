@@ -13,8 +13,8 @@ static const char *TAG = "touch";
 #define XPT_Y_CMD 0x90
 #define XPT_RAW_MIN 200
 #define XPT_RAW_MAX 3900
-#define XPT_VALID_MIN 80
-#define XPT_VALID_MAX 4015
+#define XPT_VALID_MIN 20
+#define XPT_VALID_MAX 4075
 
 static void delay(void)
 {
@@ -92,7 +92,10 @@ bool touch_poll(int *x, int *y, int width, int height)
         return false;
     }
 #endif
-    /* Two samples help reject bus noise on loose jumper wiring. */
+    /* Accept any valid contact immediately so quick taps register without
+     * a long press. Untouched readings sit at the ADC rails (X=0, Y=4095);
+     * each axis is sampled twice and both samples must be in range, which
+     * rejects single-sample bus noise without delaying real touches. */
     uint16_t rx1 = xpt_read(XPT_X_CMD);
     uint16_t ry1 = xpt_read(XPT_Y_CMD);
     uint16_t rx2 = xpt_read(XPT_X_CMD);

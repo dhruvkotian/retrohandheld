@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include "gba_runner.h"
 #include "nvs_flash.h"
+#include "qr.h"
 #include "rom_pack.h"
 #include "sd_card.h"
 #include "st7735.h"
@@ -44,10 +45,76 @@ static bool s_touch_down;
 static wifi_portal_status_t s_portal_cache;
 static bool s_portal_cache_valid;
 static uint32_t s_portal_last_gen;
+static uint32_t s_anim_phase;
+
+#define TOUCH_BAR_H 24
+#define ANIM_INTERVAL_MS 110
+
+typedef struct {
+    const char *wide;
+    const char *compact;
+    bool primary;
+} touch_btn_t;
+
+static const touch_btn_t k_menu_btns[] = {
+    {"UP", "UP", false}, {"DOWN", "DN", false}, {"OPEN", "A", true},
+    {"RESCAN", "B", false}, {"WIFI", "L", false},
+};
+static const touch_btn_t k_detail_btns[] = {
+    {"PLAY", "A", true}, {"BACK", "B", false},
+};
+static const touch_btn_t k_launch_btns[] = {
+    {"BACK", "B", false},
+};
+static const touch_btn_t k_sd_error_btns[] = {
+    {"RETRY", "A", true}, {"WIFI", "L", false},
+};
+static const touch_btn_t k_portal_btns[] = {
+    {"EXIT", "B", true}, {"RESCAN", "A", false},
+};
+
+#define UI_HEADER_H 18
+#define UI_LIST_TOP 22
+
+#define UI_BG_TOP     RGB565(7, 11, 26)
+#define UI_BG_BOT     RGB565(14, 26, 54)
+#define UI_CARD       RGB565(13, 21, 43)
+#define UI_BAR        RGB565(8, 14, 31)
+#define UI_BORDER     RGB565(34, 57, 99)
+#define UI_TRACK      RGB565(7, 13, 28)
+#define UI_SELECT     RGB565(30, 86, 178)
+#define UI_SELECT_EDGE RGB565(96, 172, 255)
+#define UI_BTN        RGB565(23, 38, 68)
+#define UI_BTN_EDGE   RGB565(42, 68, 114)
+#define UI_ACCENT     RGB565(64, 156, 255)
+#define UI_CYAN       RGB565(104, 220, 255)
+#define UI_TEXT       RGB565(236, 242, 255)
+#define UI_MUTED      RGB565(138, 158, 196)
+#define UI_GREEN      RGB565(64, 220, 142)
+#define UI_RED        RGB565(255, 96, 112)
+#define UI_YELLOW     RGB565(255, 208, 96)
+
+static int menu_row_height(void)
+{
+    if (!touch_available()) {
+        return 14;
+    }
+    return s_disp.width < 200 ? 17 : 18;
+}
+
+static int content_bottom(void)
+{
+    return (int)s_disp.height - (touch_available() ? TOUCH_BAR_H : 14) - 2;
+}
 
 static int visible_rows(void)
 {
-    int rows = (s_disp.height - 44) / 14 + 1;
+    int rows;
+    if (touch_available()) {
+        rows = (content_bottom() - UI_LIST_TOP) / menu_row_height();
+    } else {
+        rows = ((int)s_disp.height - 44) / 14 + 1;
+    }
     if (rows < 3) {
         rows = 3;
     }
@@ -57,33 +124,202 @@ static int visible_rows(void)
     return rows;
 }
 
-static int text_cols(void)
+/* PS3 XMB-inspired animated dark blue wave background. */
+static void draw_background(void)
 {
-    int cols = (s_disp.width - 12) / 6;
-    if (cols < 10) {
-        cols = 10;
+    static const int8_t wave[64] = {
+        0, 6, 12, 19, 24, 30, 36, 41, 45, 49, 53, 56, 59, 61, 63, 64,
+        64, 64, 63, 61, 59, 56, 53, 49, 45, 41, 36, 30, 24, 19, 12, 6,
+        0, -6, -12, -19, -24, -30, -36, -41, -45, -49, -53, -56, -59, -61,
+        -63, -64, -64, -64, -63, -61, -59, -56, -53, -49, -45, -41, -36,
+        -30, -24, -19, -12, -6
+    };
+    int w = (int)s_disp.width;
+    int h = (int)s_disp.height;
+    int p = (int)(s_anim_phase & 63);
+
+    for (int y = 0; y < h; y += 4) {
+        int t = (y * 255) / (h > 0 ? h : 1);
+        int r = 7 + (11 * t) / 255;
+        int g = 11 + (23 * t) / 255;
+        int b = 26 + (48 * t) / 255;
+        st7735_fill_rect(&s_disp, 0, y, w, 4, RGB565(r, g, b));
     }
-    return cols;
+
+    static const int8_t base_off[3] = {0, 11, 22};
+    static const int8_t amp[3] = {11, 8, 6};
+    static const int8_t thick[3] = {4, 3, 3};
+    static const int8_t phase_off[3] = {0, 23, 43};
+    const uint16_t colors[3] = {
+        RGB565(24, 62, 132),
+        RGB565(28, 112, 196),
+        RGB565(86, 58, 156),
+    };
+    int base0 = (h * 45) / 100;
+    for (int r = 0; r < 3; r++) {
+        int base = base0 + base_off[r] +
+                   (wave[(p / 2 + r * 17) & 63] * 3) / 64;
+        int th = thick[r];
+        for (int x = 0; x < w; x++) {
+            int idx = ((x / 2) + p + phase_off[r]) & 63;
+            int y = base + (wave[idx] * amp[r]) / 64;
+            if (y >= 0 && y + th <= h) {
+                st7735_fill_rect(&s_disp, x, y, 1, th, colors[r]);
+            }
+        }
+    }
+}
+
+static void draw_card(int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    st7735_blend_rect(&s_disp, x, y, w, h, RGB565(7, 12, 28), 190);
+    st7735_fill_rect(&s_disp, x, y, w, 1, UI_BORDER);
+    st7735_fill_rect(&s_disp, x, y + h - 1, w, 1, UI_TRACK);
+}
+
+/* Animated screens only change in the wave band; leave the static header,
+ * footer, and outer card pixels on the panel and flush just that band. */
+static bool s_anim_partial;
+static void anim_band(int *y0, int *y1)
+{
+    int h = (int)s_disp.height;
+    int base0 = (h * 45) / 100;
+    int a = base0 - 14;
+    int b = base0 + 40;
+    if (a < 0) a = 0;
+    if (b > h) b = h;
+    *y0 = a;
+    *y1 = b;
+}
+static void present_screen(void)
+{
+    if (s_anim_partial && s_disp.ui_scale > 0) {
+        int y0, y1;
+        anim_band(&y0, &y1);
+        if (y1 > y0) {
+            st7735_flush_rows(&s_disp, y0 * s_disp.ui_scale,
+                              (y1 - y0) * s_disp.ui_scale);
+            s_anim_partial = false;
+            return;
+        }
+    }
+    st7735_flush(&s_disp);
+}
+
+static void ui_draw_text(int x, int y, const char *text,
+                         uint16_t fg, uint16_t bg, int scale)
+{
+    (void)bg;
+    st7735_draw_text_trans(&s_disp, x, y, text, fg, scale);
+}
+
+static void draw_clipped_text(int x, int y, int max_chars,
+                              const char *text, uint16_t fg, uint16_t bg)
+{
+    if (max_chars <= 0 || text == NULL) {
+        return;
+    }
+    char buf[72];
+    int n = (int)strlen(text);
+    if (n > max_chars) {
+        n = max_chars;
+    }
+    if (n > (int)sizeof(buf) - 1) {
+        n = (int)sizeof(buf) - 1;
+    }
+    memcpy(buf, text, (size_t)n);
+    buf[n] = '\0';
+    ui_draw_text( x, y, buf, fg, bg, 1);
 }
 
 static void draw_header(const char *title, const char *right)
 {
-    st7735_fill_rect(&s_disp, 0, 0, s_disp.width, 15, ST_BLUE);
-    st7735_draw_text(&s_disp, 4, 4, title, ST_WHITE, ST_BLUE, 1);
+    int w = (int)s_disp.width;
+    st7735_fill_rect(&s_disp, 0, 0, w, UI_HEADER_H, UI_BG_TOP);
+    st7735_fill_rect(&s_disp, 0, UI_HEADER_H - 1, w, 1, UI_BORDER);
+    st7735_fill_rect(&s_disp, 4, 4, 3, 10, UI_ACCENT);
+    st7735_fill_rect(&s_disp, 5, 5, 1, 8, UI_CYAN);
+    ui_draw_text( 11, 5, title, UI_TEXT, UI_BG_TOP, 1);
     if (right != NULL) {
         int len = (int)strlen(right);
-        int x = (int)s_disp.width - 4 - len * 6;
-        if (x > (int)strlen(title) * 6 + 12) {
-            st7735_draw_text(&s_disp, x, 4, right, ST_WHITE, ST_BLUE, 1);
+        int x = w - 4 - len * 6;
+        if (x > (int)strlen(title) * 6 + 18) {
+            ui_draw_text( x, 5, right, UI_CYAN, UI_BG_TOP, 1);
         }
     }
 }
 
 static void draw_footer(const char *text)
 {
-    st7735_fill_rect(&s_disp, 0, s_disp.height - 14, s_disp.width, 14, ST_DARK);
-    st7735_draw_text(&s_disp, 4, s_disp.height - 11, text,
-                     ST_WHITE, ST_DARK, 1);
+    int h = (int)s_disp.height;
+    st7735_fill_rect(&s_disp, 0, h - 14, s_disp.width, 14, UI_BAR);
+    st7735_fill_rect(&s_disp, 0, h - 14, s_disp.width, 1, UI_BORDER);
+    ui_draw_text( 4, h - 11, text, UI_MUTED, UI_BAR, 1);
+}
+
+static int touch_bar_button_w(int count)
+{
+    int gap = 3;
+    int margin = 4;
+    int avail = (int)s_disp.width - margin * 2 - (count - 1) * gap;
+    int w = avail / count;
+    if (w < 10) {
+        w = 10;
+    }
+    return w;
+}
+
+static void draw_touch_bar(const touch_btn_t *btns, int count)
+{
+    if (!touch_available() || count <= 0) {
+        return;
+    }
+    int w = (int)s_disp.width;
+    int h = (int)s_disp.height;
+    int top = h - TOUCH_BAR_H;
+    st7735_fill_rect(&s_disp, 0, top, w, TOUCH_BAR_H, UI_BAR);
+    st7735_fill_rect(&s_disp, 0, top, w, 1, UI_BORDER);
+    int bw = touch_bar_button_w(count);
+    int bh = TOUCH_BAR_H - 8;
+    int by = top + 4;
+    bool compact = w < 210;
+    for (int i = 0; i < count; i++) {
+        int bx = 4 + i * (bw + 3);
+        uint16_t fill = btns[i].primary ? RGB565(38, 108, 214) : UI_BTN;
+        uint16_t edge = btns[i].primary ? UI_SELECT_EDGE : UI_BTN_EDGE;
+        st7735_fill_rect(&s_disp, bx, by, bw, bh, fill);
+        st7735_fill_rect(&s_disp, bx, by, bw, 1, edge);
+        st7735_fill_rect(&s_disp, bx, by + bh - 1, bw, 1, UI_TRACK);
+        const char *lbl = compact ? btns[i].compact : btns[i].wide;
+        int len = (int)strlen(lbl);
+        int tx = bx + (bw - len * 6) / 2;
+        if (tx < bx + 1) {
+            tx = bx + 1;
+        }
+        ui_draw_text( tx, by + 4, lbl, UI_TEXT, fill, 1);
+    }
+}
+
+static int touch_bar_hit(int x, int y, int count)
+{
+    if (!touch_available() || count <= 0) {
+        return -1;
+    }
+    int top = (int)s_disp.height - TOUCH_BAR_H;
+    if (y < top) {
+        return -1;
+    }
+    int bw = touch_bar_button_w(count);
+    for (int i = 0; i < count; i++) {
+        int bx = 4 + i * (bw + 3);
+        if (x >= bx && x < bx + bw) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 static void rom_display_name(const char *file, char *out, size_t out_len)
@@ -115,11 +351,11 @@ static void rom_display_name(const char *file, char *out, size_t out_len)
 }
 
 static void draw_wrapped_text(int x, int y, int max_chars,
-                              const char *text, uint16_t fg)
+                              const char *text, uint16_t fg, uint16_t bg,
+                              int max_y)
 {
     int len = (int)strlen(text);
     int pos = 0;
-    int max_y = (int)s_disp.height - 16;
     while (pos < len && y + 8 <= max_y) {
         int n = len - pos;
         if (n > max_chars) {
@@ -131,7 +367,7 @@ static void draw_wrapped_text(int x, int y, int max_chars,
         }
         memcpy(line, text + pos, (size_t)n);
         line[n] = '\0';
-        st7735_draw_text(&s_disp, x, y, line, fg, ST_BLACK, 1);
+        ui_draw_text( x, y, line, fg, bg, 1);
         pos += n;
         y += 10;
     }
@@ -153,144 +389,218 @@ static void ensure_selected_visible(void)
 
 static void draw_menu_screen(void)
 {
-    st7735_fill(&s_disp, ST_BLACK);
+    int w = (int)s_disp.width;
+    draw_background();
 
     char counter[24] = "";
     if (s_roms->count > 0) {
-        snprintf(counter, sizeof(counter), "%d/%d", s_selected + 1, s_roms->count);
+        snprintf(counter, sizeof(counter), "%d/%d", s_selected + 1,
+                 s_roms->count);
     }
-    draw_header("GBA ROMS", counter);
+    draw_header("GBA LIBRARY", counter);
 
+    int card_y = UI_LIST_TOP - 2;
+    int card_h = content_bottom() - card_y;
+    draw_card(6, card_y, w - 12, card_h);
+
+    int card_cols = (w - 28) / 6;
+    if (card_cols < 8) {
+        card_cols = 8;
+    }
     if (s_roms->count == 0) {
-        st7735_draw_text(&s_disp, 4, 24, "No .gba ROMs found", ST_YELLOW, ST_BLACK, 1);
-        st7735_draw_text(&s_disp, 4, 42, "Copy ROMs to:", ST_WHITE, ST_BLACK, 1);
-        st7735_draw_text(&s_disp, 4, 54, "/sdcard/roms/", ST_CYAN, ST_BLACK, 1);
-        st7735_draw_text(&s_disp, 4, 72, "or press L to upload", ST_GREEN, ST_BLACK, 1);
-        st7735_draw_text(&s_disp, 4, 84, "over WiFi from your", ST_WHITE, ST_BLACK, 1);
-        st7735_draw_text(&s_disp, 4, 96, "phone or computer.", ST_WHITE, ST_BLACK, 1);
+        int y = card_y + 10;
+        draw_clipped_text(14, y, card_cols, "NO .GBA ROMS FOUND",
+                          UI_YELLOW, UI_CARD);
+        y += 16;
+        draw_clipped_text(14, y, card_cols, "Copy ROMs to:",
+                          UI_MUTED, UI_CARD);
+        y += 11;
+        draw_clipped_text(14, y, card_cols, "/sdcard/roms/",
+                          UI_CYAN, UI_CARD);
+        y += 16;
+        draw_clipped_text(14, y, card_cols, "L: WiFi upload",
+                          UI_GREEN, UI_CARD);
         if (s_roms->total_gba > s_roms->count) {
             char msg[32];
             snprintf(msg, sizeof(msg), "Showing first %d ROMs", MAX_ROMS);
-            st7735_draw_text(&s_disp, 4, 108, msg, ST_RED, ST_BLACK, 1);
+            y += 15;
+            draw_clipped_text(14, y, card_cols, msg, UI_RED, UI_CARD);
         }
     } else {
         ensure_selected_visible();
         int rows = visible_rows();
-        int label_chars = text_cols();
-        if (label_chars > 50) {
-            label_chars = 50;
+        int row_h = menu_row_height();
+        int label_cols = (w - 23 - 9) / 6;
+        if (label_cols < 8) {
+            label_cols = 8;
+        }
+        if (label_cols > 50) {
+            label_cols = 50;
         }
         for (int row = 0; row < rows; row++) {
             int idx = s_top + row;
             if (idx >= s_roms->count) {
                 break;
             }
-            int y = 20 + row * 14;
+            int y = UI_LIST_TOP + row * row_h;
+            int rh = row_h - 2;
             bool hi = (idx == s_selected);
-            uint16_t bg = hi ? ST_BLUE : ST_BLACK;
+            uint16_t bg = UI_CARD;
             if (hi) {
-                st7735_fill_rect(&s_disp, 2, y - 2, s_disp.width - 4, 12, ST_BLUE);
+                st7735_blend_rect(&s_disp, 8, y, w - 16, rh, UI_SELECT, 225);
+                st7735_fill_rect(&s_disp, 8, y, 3, rh, UI_CYAN);
+                st7735_fill_rect(&s_disp, 11, y, w - 19, 1,
+                                 UI_SELECT_EDGE);
+                bg = UI_SELECT;
             }
+            int iy = y + (rh - 6) / 2;
+            uint16_t icol = hi ? UI_CYAN : UI_ACCENT;
+            st7735_fill_rect(&s_disp, 14, iy, 6, 6, icol);
+            st7735_fill_rect(&s_disp, 16, iy + 4, 2, 2, bg);
             char label[64];
             rom_display_name(s_roms->items[idx].name, label,
-                             (size_t)label_chars + 1);
-            st7735_draw_text(&s_disp, 6, y, label, ST_WHITE, bg, 1);
+                             (size_t)label_cols + 1);
+            int ty = y + (rh - 8) / 2;
+            ui_draw_text( 23, ty, label, UI_TEXT, bg, 1);
         }
     }
 
-    draw_footer("UP/DN A:OPEN L:WIFI");
-    st7735_flush(&s_disp);
+    if (touch_available()) {
+        draw_touch_bar(k_menu_btns, 5);
+    } else {
+        draw_footer("UP/DN A:OPEN L:WIFI");
+    }
+    present_screen();
 }
 
 static void draw_detail_screen(void)
 {
-    st7735_fill(&s_disp, ST_BLACK);
-    draw_header("ROM INFO", NULL);
+    int w = (int)s_disp.width;
+    draw_background();
 
-    if (s_roms->count == 0) {
-        st7735_draw_text(&s_disp, 4, 30, "No ROM selected", ST_RED, ST_BLACK, 1);
-        draw_footer("B: BACK");
-        st7735_flush(&s_disp);
-        return;
+    const rom_entry_t *rom = NULL;
+    if (s_roms->count > 0) {
+        rom = &s_roms->items[s_selected];
+    }
+    draw_header("ROM DETAIL", rom != NULL
+                                  ? (rom->from_flash ? "FLASH" : "SD")
+                                  : NULL);
+
+    int top = UI_LIST_TOP - 2;
+    int card_h = content_bottom() - top;
+    draw_card(6, top, w - 12, card_h);
+    int cols = (w - 28) / 6;
+    if (cols < 8) {
+        cols = 8;
     }
 
-    const rom_entry_t *rom = &s_roms->items[s_selected];
-    st7735_draw_text(&s_disp, 6, 22, "File:", ST_GRAY, ST_BLACK, 1);
-
-    // Filename on up to two 24-character lines.
-    char line1[25], line2[25];
-    size_t n = strlen(rom->name);
-    size_t take = n > 24 ? 24 : n;
-    memcpy(line1, rom->name, take);
-    line1[take] = '\0';
-    if (n > 24) {
-        size_t rest = n - 24;
-        if (rest > 24) {
-            rest = 24;
-        }
-        memcpy(line2, rom->name + 24, rest);
-        line2[rest] = '\0';
+    if (rom == NULL) {
+        draw_clipped_text(14, top + 12, cols, "No ROM selected",
+                          UI_RED, UI_CARD);
     } else {
+        int y = top + 8;
+        draw_clipped_text(14, y, cols, "FILE", UI_MUTED, UI_CARD);
+        y += 11;
+
+        char line1[64], line2[64];
+        size_t n = strlen(rom->name);
+        size_t take = n > (size_t)cols ? (size_t)cols : n;
+        memcpy(line1, rom->name, take);
+        line1[take] = '\0';
         line2[0] = '\0';
-    }
-    st7735_draw_text(&s_disp, 6, 34, line1, ST_WHITE, ST_BLACK, 1);
-    if (line2[0]) {
-        st7735_draw_text(&s_disp, 6, 46, line2, ST_WHITE, ST_BLACK, 1);
+        if (n > take) {
+            size_t rest = n - take;
+            if (rest > (size_t)cols) {
+                rest = (size_t)cols;
+            }
+            memcpy(line2, rom->name + take, rest);
+            line2[rest] = '\0';
+        }
+        ui_draw_text( 14, y, line1, UI_TEXT, UI_CARD, 1);
+        y += 10;
+        if (line2[0]) {
+            ui_draw_text( 14, y, line2, UI_TEXT, UI_CARD, 1);
+            y += 10;
+        }
+        y += 4;
+        st7735_fill_rect(&s_disp, 14, y, w - 28, 1, UI_BORDER);
+        y += 6;
+
+        draw_clipped_text(14, y, 8, "SIZE", UI_MUTED, UI_CARD);
+        char size_line[40];
+        snprintf(size_line, sizeof(size_line), "%lu KB",
+                 (unsigned long)((rom->size + 1023u) / 1024u));
+        int vx = w - 14 - (int)strlen(size_line) * 6;
+        if (vx > 64) {
+            ui_draw_text( vx, y, size_line, UI_TEXT, UI_CARD, 1);
+        }
+        y += 12;
+
+        draw_clipped_text(14, y, 8, "STORAGE", UI_MUTED, UI_CARD);
+        const char *store = rom->from_flash ? "internal flash" : "microSD";
+        uint16_t scolor = rom->from_flash ? UI_YELLOW : UI_GREEN;
+        vx = w - 14 - (int)strlen(store) * 6;
+        if (vx > 66) {
+            ui_draw_text( vx, y, store, scolor, UI_CARD, 1);
+        }
+        y += 14;
+        draw_wrapped_text(14, y, cols, "First play packs to flash",
+                          UI_MUTED, UI_CARD, content_bottom() - 6);
     }
 
-    char size_line[40];
-    snprintf(size_line, sizeof(size_line), "Size: %lu KB",
-             (unsigned long)((rom->size + 1023u) / 1024u));
-    st7735_draw_text(&s_disp, 6, 64, size_line, ST_CYAN, ST_BLACK, 1);
-
-    if (rom->from_flash) {
-        st7735_draw_text(&s_disp, 6, 82, "Stored: internal flash",
-                         ST_YELLOW, ST_BLACK, 1);
+    if (touch_available()) {
+        draw_touch_bar(k_detail_btns, 2);
     } else {
-        st7735_draw_text(&s_disp, 6, 82, "Stored: microSD card",
-                         ST_YELLOW, ST_BLACK, 1);
+        draw_footer("B: BACK  A: PLAY");
     }
-    st7735_draw_text(&s_disp, 6, 94, "First run packs to flash.",
-                     ST_YELLOW, ST_BLACK, 1);
-
-    draw_footer("B: BACK  A: PLAY");
-    st7735_flush(&s_disp);
+    present_screen();
 }
 
 static void draw_progress_screen(const char *label, int pct)
 {
+    int w = (int)s_disp.width;
     if (pct < 0) {
         pct = 0;
     }
     if (pct > 100) {
         pct = 100;
     }
-    st7735_fill(&s_disp, ST_BLACK);
-    draw_header("LOADING ROM", NULL);
+    draw_background();
+    draw_header("LOADING", NULL);
 
+    int top = s_disp.height >= 150 ? 36 : 22;
+    int card_h = s_disp.height >= 150 ? 76 : 70;
+    draw_card(6, top, w - 12, card_h);
+    int cols = (w - 28) / 6;
+    if (cols < 8) {
+        cols = 8;
+    }
+    int y = top + 8;
     if (s_roms->count > 0) {
         char title[25];
         rom_display_name(s_roms->items[s_selected].name, title, sizeof(title));
-        st7735_draw_text(&s_disp, 4, 20, title, ST_CYAN, ST_BLACK, 1);
+        draw_clipped_text(14, y, cols, title, UI_CYAN, UI_CARD);
     }
+    y += 14;
+    draw_clipped_text(14, y, cols, label != NULL ? label : "Working...",
+                      UI_TEXT, UI_CARD);
 
-    st7735_draw_text(&s_disp, 4, 40, label != NULL ? label : "Working...",
-                     ST_WHITE, ST_BLACK, 1);
-
-    const int bar_x = 4, bar_y = 58, bar_h = 10;
-    const int bar_w = s_disp.width - 8;
-    st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, bar_h, ST_DARK);
+    int bar_x = 14, bar_w = w - 28, bar_h = 10;
+    int bar_y = top + 42;
+    st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, bar_h, UI_TRACK);
+    st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, 1, UI_BORDER);
     int fill = (bar_w * pct) / 100;
     if (fill > 0) {
-        st7735_fill_rect(&s_disp, bar_x, bar_y, fill, bar_h, ST_GREEN);
+        st7735_fill_rect(&s_disp, bar_x, bar_y + 1, fill, bar_h - 1,
+                         UI_GREEN);
     }
 
     char pct_buf[8];
     snprintf(pct_buf, sizeof(pct_buf), "%d%%", pct);
-    st7735_draw_text(&s_disp, 4, 76, pct_buf, ST_WHITE, ST_BLACK, 1);
+    ui_draw_text( 14, top + 56, pct_buf, UI_GREEN, UI_CARD, 1);
 
     draw_footer("PLEASE WAIT");
-    st7735_flush(&s_disp);
+    present_screen();
 }
 
 static void launch_progress_cb(const char *label, int pct, void *ctx)
@@ -301,71 +611,149 @@ static void launch_progress_cb(const char *label, int pct, void *ctx)
 
 static void draw_launch_screen(void)
 {
-    st7735_fill(&s_disp, ST_BLACK);
+    int w = (int)s_disp.width;
+    draw_background();
     draw_header("LAUNCH FAILED", NULL);
 
+    int top = UI_LIST_TOP - 2;
+    draw_card(6, top, w - 12, content_bottom() - top);
+    int cols = (w - 28) / 6;
+    if (cols < 8) {
+        cols = 8;
+    }
+    int y = top + 8;
     if (s_roms->count > 0) {
         char title[25];
         rom_display_name(s_roms->items[s_selected].name, title, sizeof(title));
-        st7735_draw_text(&s_disp, 4, 20, title, ST_CYAN, ST_BLACK, 1);
+        draw_clipped_text(14, y, cols, title, UI_CYAN, UI_CARD);
     }
-
-    draw_wrapped_text(4, 38, text_cols(),
+    y += 14;
+    draw_wrapped_text(14, y, cols,
                       s_launch_err[0] ? s_launch_err : "Unknown error",
-                      ST_RED);
-    draw_footer("A/B: BACK TO ROM INFO");
-    st7735_flush(&s_disp);
+                      UI_RED, UI_CARD, content_bottom() - 6);
+    if (touch_available()) {
+        draw_touch_bar(k_launch_btns, 1);
+    } else {
+        draw_footer("A/B: BACK TO ROM INFO");
+    }
+    present_screen();
 }
 
 static void draw_sd_error_screen(void)
 {
-    st7735_fill(&s_disp, ST_BLACK);
-    draw_header("SD CARD ERROR", NULL);
+    int w = (int)s_disp.width;
+    draw_background();
+    draw_header("SD CARD", NULL);
 
-    char line[48];
-    snprintf(line, sizeof(line), "mount err 0x%x", (unsigned)s_sd_err);
-    st7735_draw_text(&s_disp, 4, 22, line, ST_RED, ST_BLACK, 1);
-    st7735_draw_text(&s_disp, 4, 34, esp_err_to_name(s_sd_err),
-                     ST_WHITE, ST_BLACK, 1);
-    st7735_draw_text(&s_disp, 4, 50, "Check wiring:", ST_YELLOW, ST_BLACK, 1);
+    int top = UI_LIST_TOP - 2;
+    draw_card(6, top, w - 12, content_bottom() - top);
+    int cols = (w - 28) / 6;
+    if (cols < 8) {
+        cols = 8;
+    }
+    int y = top + 8;
+    char line[64];
+    snprintf(line, sizeof(line), "MOUNT ERR 0x%x", (unsigned)s_sd_err);
+    draw_clipped_text(14, y, cols, line, UI_RED, UI_CARD);
+    y += 11;
+    draw_clipped_text(14, y, cols, esp_err_to_name(s_sd_err),
+                      UI_TEXT, UI_CARD);
+    y += 13;
+    st7735_fill_rect(&s_disp, 14, y, w - 28, 1, UI_BORDER);
+    y += 6;
+    draw_clipped_text(14, y, cols, "CHECK WIRING", UI_YELLOW, UI_CARD);
+    y += 11;
     snprintf(line, sizeof(line), "MISO=%d  CS=%d", PIN_SPI_MISO, PIN_SD_CS);
-    st7735_draw_text(&s_disp, 4, 62, line, ST_WHITE, ST_BLACK, 1);
-    st7735_draw_text(&s_disp, 4, 76, "5V VCC, common GND", ST_WHITE, ST_BLACK, 1);
-    st7735_draw_text(&s_disp, 4, 88, "and reseat microSD", ST_WHITE, ST_BLACK, 1);
-    st7735_draw_text(&s_disp, 4, 100, "L: WiFi upload", ST_GREEN, ST_BLACK, 1);
-    draw_footer("A:RETRY  L:WIFI");
-    st7735_flush(&s_disp);
+    draw_clipped_text(14, y, cols, line, UI_TEXT, UI_CARD);
+    y += 10;
+    draw_clipped_text(14, y, cols, "3.3V + COMMON GND", UI_TEXT, UI_CARD);
+    y += 10;
+    draw_clipped_text(14, y, cols, "Reseat microSD card", UI_TEXT, UI_CARD);
+    y += 14;
+    if (y + 8 <= content_bottom() - 4) {
+        draw_clipped_text(14, y, cols, "L: WiFi upload", UI_GREEN, UI_CARD);
+    }
+    if (touch_available()) {
+        draw_touch_bar(k_sd_error_btns, 2);
+    } else {
+        draw_footer("A:RETRY  L:WIFI");
+    }
+    present_screen();
+}
+
+/* Draw a 25x25 Version-2 QR symbol with a 2-module white quiet zone.
+ * module_px is in logical UI pixels (scaled by the display driver). */
+static bool draw_qr_code(int x, int y, int module_px, const char *text)
+{
+    static uint8_t modules[QR_V2_MODULES][QR_V2_MODULES];
+    if (!qr_encode_v2l(text, modules)) {
+        return false;
+    }
+    const int quiet = 2;
+    const int span = (QR_V2_MODULES + quiet * 2) * module_px;
+    const uint16_t white = RGB565(255, 255, 255);
+    const uint16_t black = RGB565(0, 0, 0);
+    st7735_fill_rect(&s_disp, x, y, span, span, white);
+    for (int my = 0; my < QR_V2_MODULES; my++) {
+        for (int mx = 0; mx < QR_V2_MODULES; mx++) {
+            if (modules[my][mx]) {
+                st7735_fill_rect(&s_disp, x + (mx + quiet) * module_px,
+                                 y + (my + quiet) * module_px,
+                                 module_px, module_px, black);
+            }
+        }
+    }
+    return true;
 }
 
 static void draw_portal_screen(const wifi_portal_status_t *st)
 {
-    st7735_fill(&s_disp, ST_BLACK);
-    draw_header("WIFI ROM UPLOAD", "AP");
+    int w = (int)s_disp.width;
+    draw_background();
+    draw_header("WIFI UPLOAD", st->sta ? "STA" : "AP");
 
-    char line[80];
-    int cols = text_cols();
-    if (st->sta) {
-        snprintf(line, sizeof(line), "WiFi: %.30s", st->ssid);
-        st7735_draw_text(&s_disp, 4, 18, line, ST_WHITE, ST_BLACK, 1);
-        st7735_draw_text(&s_disp, 4, 29, "Joined local network",
-                         ST_GRAY, ST_BLACK, 1);
-    } else {
-        snprintf(line, sizeof(line), "AP: %.30s", st->ssid);
-        st7735_draw_text(&s_disp, 4, 18, line, ST_WHITE, ST_BLACK, 1);
-        if (st->password[0]) {
-            snprintf(line, sizeof(line), "PW: %.30s", st->password);
-        } else {
-            snprintf(line, sizeof(line), "PW: (open)");
-        }
-        st7735_draw_text(&s_disp, 4, 29, line, ST_WHITE, ST_BLACK, 1);
+    bool uploading = st->uploading;
+    bool compact = w < 200;
+    int top = UI_LIST_TOP - 2;
+    int bottom = uploading ? ((int)s_disp.height - 16) : content_bottom();
+    draw_card(6, top, w - 12, bottom - top);
+    int cols = (w - 28) / 6;
+    if (cols < 8) {
+        cols = 8;
     }
-    snprintf(line, sizeof(line), "http://%s/", st->ip);
-    st7735_draw_text(&s_disp, 4, 40, line, ST_CYAN, ST_BLACK, 1);
-    snprintf(line, sizeof(line), "Store: %s",
-             st->sd_present ? "microSD card" : "internal flash");
-    st7735_draw_text(&s_disp, 4, 51, line, ST_YELLOW, ST_BLACK, 1);
 
-    if (st->uploading) {
+    char line[96];
+    char url[40];
+    snprintf(url, sizeof(url), "http://%s/", st->ip);
+
+    if (uploading) {
+        int y = top + 7;
+        if (st->sta) {
+            snprintf(line, sizeof(line), "WiFi: %.30s", st->ssid);
+            draw_clipped_text(14, y, cols, line, UI_TEXT, UI_CARD);
+            y += 10;
+            draw_clipped_text(14, y, cols, "Joined local network",
+                              UI_MUTED, UI_CARD);
+        } else {
+            snprintf(line, sizeof(line), "AP: %.30s", st->ssid);
+            draw_clipped_text(14, y, cols, line, UI_TEXT, UI_CARD);
+            y += 10;
+            if (st->password[0]) {
+                snprintf(line, sizeof(line), "PW: %.30s", st->password);
+            } else {
+                snprintf(line, sizeof(line), "PW: (open)");
+            }
+            draw_clipped_text(14, y, cols, line, UI_MUTED, UI_CARD);
+        }
+        y += 13;
+        draw_clipped_text(14, y, cols, url, UI_CYAN, UI_CARD);
+        y += 12;
+        snprintf(line, sizeof(line), "Store: %s",
+                 st->sd_present ? "microSD card" : "internal flash");
+        draw_clipped_text(14, y, cols, line,
+                          st->sd_present ? UI_GREEN : UI_YELLOW, UI_CARD);
+        y += 14;
+
         char fname[64];
         size_t n = strlen(st->filename);
         if (n > (size_t)cols) {
@@ -373,30 +761,102 @@ static void draw_portal_screen(const wifi_portal_status_t *st)
         }
         memcpy(fname, st->filename, n);
         fname[n] = '\0';
-        st7735_draw_text(&s_disp, 4, 64, fname, ST_WHITE, ST_BLACK, 1);
+        draw_clipped_text(14, y, cols, fname, UI_TEXT, UI_CARD);
 
-        const int bar_x = 4, bar_y = 77, bar_h = 9;
-        const int bar_w = s_disp.width - 8;
-        st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, bar_h, ST_DARK);
+        int bar_x = 14, bar_w = w - 28, bar_h = 10;
+        int bar_y = y + 13;
+        st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, bar_h, UI_TRACK);
+        st7735_fill_rect(&s_disp, bar_x, bar_y, bar_w, 1, UI_BORDER);
         int pct = st->pct;
         if (pct < 0) pct = 0;
         if (pct > 100) pct = 100;
         int fill = (bar_w * pct) / 100;
         if (fill > 0) {
-            st7735_fill_rect(&s_disp, bar_x, bar_y, fill, bar_h, ST_GREEN);
+            st7735_fill_rect(&s_disp, bar_x, bar_y + 1, fill, bar_h - 1,
+                             UI_GREEN);
         }
         char pbuf[32];
         snprintf(pbuf, sizeof(pbuf), "%d%%", pct);
-        st7735_draw_text(&s_disp, 4, 91, pbuf, ST_GREEN, ST_BLACK, 1);
-        draw_footer("UPLOADING - PLEASE WAIT");
+        ui_draw_text(14, bar_y + 14, pbuf, UI_GREEN, UI_CARD, 1);
     } else {
         const char *msg = st->last_message[0] ? st->last_message
-                                              : "Open the URL on your phone";
-        uint16_t color = st->last_ok ? ST_WHITE : ST_RED;
-        draw_wrapped_text(4, 64, cols, msg, color);
+                                              : "Scan QR or open URL";
+        uint16_t msg_color = st->last_ok ? UI_TEXT : UI_RED;
+        if (compact) {
+            const int module_px = 2;
+            const int span = (QR_V2_MODULES + 4) * module_px;
+            int qx = (w - span) / 2;
+            int qy = top + 3;
+            if (!draw_qr_code(qx, qy, module_px, url)) {
+                draw_clipped_text(14, qy + 20, cols, "QR unavailable",
+                                  UI_RED, UI_CARD);
+            }
+            int y = qy + span + 1;
+            int ulen = (int)strlen(url);
+            int ux = (w - ulen * 6) / 2;
+            if (ux < 10) ux = 10;
+            draw_clipped_text(ux, y, cols, url, UI_CYAN, UI_CARD);
+            y += 9;
+            snprintf(line, sizeof(line), "Store: %s",
+                     st->sd_present ? "microSD" : "flash");
+            draw_clipped_text(14, y, cols, line,
+                              st->sd_present ? UI_GREEN : UI_YELLOW, UI_CARD);
+            y += 9;
+            draw_clipped_text(14, y, cols, msg, msg_color, UI_CARD);
+        } else {
+            const int module_px = 2;
+            const int span = (QR_V2_MODULES + 4) * module_px;
+            int qx = 14;
+            int qy = top + 10;
+            if (!draw_qr_code(qx, qy, module_px, url)) {
+                draw_clipped_text(14, qy + 20, 16, "QR unavailable",
+                                  UI_RED, UI_CARD);
+            }
+            int tx = qx + span + 6;
+            int tcols = (w - tx - 12) / 6;
+            if (tcols < 10) {
+                tcols = 10;
+            }
+            int y = top + 6;
+            if (st->sta) {
+                snprintf(line, sizeof(line), "WiFi: %.30s", st->ssid);
+                draw_clipped_text(tx, y, tcols, line, UI_TEXT, UI_CARD);
+                y += 10;
+                draw_clipped_text(tx, y, tcols, "Joined network",
+                                  UI_MUTED, UI_CARD);
+            } else {
+                snprintf(line, sizeof(line), "AP: %.30s", st->ssid);
+                draw_clipped_text(tx, y, tcols, line, UI_TEXT, UI_CARD);
+                y += 10;
+                if (st->password[0]) {
+                    snprintf(line, sizeof(line), "PW: %.30s", st->password);
+                } else {
+                    snprintf(line, sizeof(line), "PW: (open)");
+                }
+                draw_clipped_text(tx, y, tcols, line, UI_MUTED, UI_CARD);
+            }
+            y += 13;
+            draw_clipped_text(tx, y, tcols, url, UI_CYAN, UI_CARD);
+            y += 12;
+            snprintf(line, sizeof(line), "Store: %s",
+                     st->sd_present ? "microSD card" : "internal flash");
+            draw_clipped_text(tx, y, tcols, line,
+                              st->sd_present ? UI_GREEN : UI_YELLOW,
+                              UI_CARD);
+            y += 13;
+            draw_wrapped_text(tx, y, tcols, msg, msg_color, UI_CARD,
+                              bottom - 4);
+        }
+    }
+
+    if (uploading) {
+        draw_footer("UPLOADING - PLEASE WAIT");
+    } else if (touch_available()) {
+        draw_touch_bar(k_portal_btns, 2);
+    } else {
         draw_footer("B: EXIT  A: RESCAN");
     }
-    st7735_flush(&s_disp);
+    present_screen();
 }
 
 static void draw_current_screen(void)
@@ -418,6 +878,7 @@ static void draw_current_screen(void)
 
 static void refresh_rom_list(void)
 {
+    s_sd_mounted = sd_card_is_mounted();
     if (s_sd_mounted) {
         if (rom_list_scan(s_roms) < 0) {
             s_roms->count = 0;
@@ -483,12 +944,32 @@ static bool mount_and_scan(void)
 
 static void show_splash(void)
 {
-    st7735_fill(&s_disp, ST_BLACK);
-    draw_header("ESP32-S3 RETRO", NULL);
-    st7735_draw_text(&s_disp, 4, 34, "Retro handheld", ST_WHITE, ST_BLACK, 1);
-    st7735_draw_text(&s_disp, 4, 50, "Starting...", ST_GRAY, ST_BLACK, 1);
-    st7735_draw_text(&s_disp, 4, 68, "Mounting microSD...", ST_CYAN, ST_BLACK, 1);
-    st7735_flush(&s_disp);
+    int w = (int)s_disp.width;
+    int h = (int)s_disp.height;
+    draw_background();
+
+    int card_h = h >= 150 ? 96 : 84;
+    int card_y = (h - card_h) / 2;
+    int card_x = 16;
+    int card_w = w - 32;
+    draw_card(card_x, card_y, card_w, card_h);
+    st7735_fill_rect(&s_disp, card_x, card_y + 1, card_w, 1, UI_ACCENT);
+
+    const char *t1 = "RETRO";
+    const char *t2 = "STATION";
+    int ty = card_y + 10;
+    ui_draw_text( (w - (int)strlen(t1) * 12) / 2, ty, t1,
+                     UI_TEXT, UI_CARD, 2);
+    ui_draw_text( (w - (int)strlen(t2) * 12) / 2, ty + 18, t2,
+                     UI_CYAN, UI_CARD, 2);
+    st7735_fill_rect(&s_disp, w / 2 - 22, ty + 40, 44, 2, UI_ACCENT);
+    const char *sub = "GBA HANDHELD";
+    ui_draw_text( (w - (int)strlen(sub) * 6) / 2, ty + 48, sub,
+                     UI_MUTED, UI_CARD, 1);
+    const char *msg = "Mounting microSD...";
+    ui_draw_text( (w - (int)strlen(msg) * 6) / 2, ty + 64, msg,
+                     UI_CYAN, UI_CARD, 1);
+    present_screen();
 }
 
 static void launch_selected_rom(void)
@@ -530,6 +1011,7 @@ static bool portal_state_differs(const wifi_portal_status_t *a,
 
 static bool enter_portal(void)
 {
+    s_sd_mounted = sd_card_is_mounted();
     if (!wifi_portal_start(s_sd_mounted)) {
         ESP_LOGE(TAG, "WiFi portal start failed");
         return false;
@@ -542,13 +1024,72 @@ static bool enter_portal(void)
     return true;
 }
 
+static void menu_rescan(void)
+{
+    if (sd_card_is_mounted()) {
+        refresh_rom_list();
+        s_screen = SCREEN_MENU;
+    } else {
+        mount_and_scan();
+        if (s_roms->count > 0 || s_sd_mounted) {
+            s_screen = SCREEN_MENU;
+        } else {
+            s_screen = SCREEN_SD_ERROR;
+        }
+    }
+    draw_current_screen();
+}
+
+static void portal_exit(void)
+{
+    wifi_portal_status_t st;
+    wifi_portal_get_status(&st);
+    if (st.uploading) {
+        return;
+    }
+    wifi_portal_stop();
+    s_portal_cache_valid = false;
+    refresh_rom_list();
+    s_screen = SCREEN_MENU;
+    draw_current_screen();
+}
+
 static void handle_touch(int x, int y)
 {
-    (void)x;
     switch (s_screen) {
-    case SCREEN_MENU:
-        if (s_roms->count > 0 && y >= 18) {
-            int row = (y - 18) / 14;
+    case SCREEN_MENU: {
+        int b = touch_bar_hit(x, y, 5);
+        if (b == 0) {
+            if (s_roms->count > 0) {
+                s_selected = (s_selected + s_roms->count - 1) % s_roms->count;
+                draw_menu_screen();
+            }
+            return;
+        }
+        if (b == 1) {
+            if (s_roms->count > 0) {
+                s_selected = (s_selected + 1) % s_roms->count;
+                draw_menu_screen();
+            }
+            return;
+        }
+        if (b == 2) {
+            if (s_roms->count > 0) {
+                s_screen = SCREEN_DETAIL;
+                draw_detail_screen();
+            }
+            return;
+        }
+        if (b == 3) {
+            menu_rescan();
+            return;
+        }
+        if (b == 4) {
+            enter_portal();
+            return;
+        }
+        if (s_roms->count > 0 && y >= UI_LIST_TOP && y < content_bottom()) {
+            int row = (y - UI_LIST_TOP) / menu_row_height();
             int rows = visible_rows();
             int idx = s_top + row;
             if (row >= 0 && row < rows && idx < s_roms->count) {
@@ -558,7 +1099,18 @@ static void handle_touch(int x, int y)
             }
         }
         break;
-    case SCREEN_DETAIL:
+    }
+    case SCREEN_DETAIL: {
+        int b = touch_bar_hit(x, y, 2);
+        if (b == 0) {
+            launch_selected_rom();
+            return;
+        }
+        if (b == 1) {
+            s_screen = SCREEN_MENU;
+            draw_menu_screen();
+            return;
+        }
         if (s_roms->count > 0) {
             if (y >= (int)s_disp.height / 2) {
                 launch_selected_rom();
@@ -568,10 +1120,41 @@ static void handle_touch(int x, int y)
             }
         }
         break;
+    }
     case SCREEN_LAUNCH:
         s_screen = SCREEN_DETAIL;
         draw_detail_screen();
         break;
+    case SCREEN_SD_ERROR: {
+        int b = touch_bar_hit(x, y, 2);
+        if (b == 0) {
+            mount_and_scan();
+            if (s_roms->count > 0 || s_sd_mounted) {
+                s_screen = SCREEN_MENU;
+            } else {
+                s_screen = SCREEN_SD_ERROR;
+            }
+            draw_current_screen();
+        } else if (b == 1) {
+            enter_portal();
+        }
+        break;
+    }
+    case SCREEN_PORTAL: {
+        wifi_portal_status_t st;
+        wifi_portal_get_status(&st);
+        if (st.uploading) {
+            break;
+        }
+        int b = touch_bar_hit(x, y, 2);
+        if (b == 0) {
+            portal_exit();
+        } else if (b == 1) {
+            refresh_rom_list();
+            s_portal_cache_valid = false;
+        }
+        break;
+    }
     default:
         break;
     }
@@ -705,7 +1288,9 @@ void app_main(void)
         draw_current_screen();
     }
 
+    TickType_t last_anim = xTaskGetTickCount();
     while (1) {
+        bool interacted = false;
         if (s_screen == SCREEN_PORTAL) {
             wifi_portal_status_t st;
             wifi_portal_get_status(&st);
@@ -720,12 +1305,12 @@ void app_main(void)
             }
         }
 
-        if (touch_available() && s_screen != SCREEN_PORTAL &&
-            s_screen != SCREEN_SD_ERROR) {
+        if (touch_available()) {
             int tx = 0, ty = 0;
             bool touched = touch_poll(&tx, &ty, s_disp.width, s_disp.height);
             if (touched && !s_touch_down) {
                 s_touch_down = true;
+                interacted = true;
                 handle_touch(tx, ty);
             } else if (!touched) {
                 s_touch_down = false;
@@ -735,6 +1320,7 @@ void app_main(void)
         button_id_t ev = buttons_scan();
         if (ev != BTN_COUNT) {
             ESP_LOGI(TAG, "button: %s", button_name(ev));
+            interacted = true;
 
             switch (s_screen) {
             case SCREEN_MENU:
@@ -753,7 +1339,7 @@ void app_main(void)
                 if (ev == BTN_L) {
                     enter_portal();
                 } else if (ev == BTN_SELECT || ev == BTN_B) {
-                    if (s_sd_mounted) {
+                    if (sd_card_is_mounted()) {
                         refresh_rom_list();
                         s_screen = SCREEN_MENU;
                     } else {
@@ -801,14 +1387,15 @@ void app_main(void)
             case SCREEN_PORTAL: {
                 wifi_portal_status_t st;
                 wifi_portal_get_status(&st);
+                if (st.uploading) {
+                    break;
+                }
                 if (ev == BTN_B || ev == BTN_SELECT) {
-                    if (!st.uploading) {
-                        wifi_portal_stop();
-                        s_portal_cache_valid = false;
-                        refresh_rom_list();
-                        s_screen = SCREEN_MENU;
-                        draw_current_screen();
-                    }
+                    wifi_portal_stop();
+                    s_portal_cache_valid = false;
+                    refresh_rom_list();
+                    s_screen = SCREEN_MENU;
+                    draw_current_screen();
                 } else if (ev == BTN_A || ev == BTN_START) {
                     refresh_rom_list();
                     s_portal_cache_valid = false;
@@ -819,6 +1406,22 @@ void app_main(void)
             default:
                 break;
             }
+        }
+        if (interacted) {
+            last_anim = xTaskGetTickCount();
+        } else if ((s_screen == SCREEN_MENU || s_screen == SCREEN_DETAIL ||
+                    s_screen == SCREEN_SD_ERROR) &&
+                   (xTaskGetTickCount() - last_anim) >=
+                       pdMS_TO_TICKS(ANIM_INTERVAL_MS)) {
+            last_anim = xTaskGetTickCount();
+            s_anim_phase++;
+            int by0, by1;
+            anim_band(&by0, &by1);
+            st7735_set_clip_rows(&s_disp, by0, by1);
+            s_anim_partial = true;
+            draw_current_screen();
+            s_anim_partial = false;
+            st7735_clear_clip(&s_disp);
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }
