@@ -38,7 +38,7 @@ typedef struct {
     bool bgr;
     bool invert;
     bool fb_external;      // framebuffer lives in PSRAM
-    uint8_t *tx_stage[2];  // double internal DMA bounce buffers for PSRAM fb
+    uint8_t *tx_stage;     // internal DMA bounce buffer for PSRAM fb
     size_t tx_stage_size;
     bool clip_on;          // optional logical row clip for partial redraws
     int clip_y0;

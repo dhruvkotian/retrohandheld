@@ -275,19 +275,13 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
                                          MALLOC_CAP_8BIT);
         }
         d->tx_stage_size = 16384;
-        for (int i = 0; i < 2; i++) {
-            d->tx_stage[i] = heap_caps_malloc(
-                d->tx_stage_size,
-                MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-        }
-        if (d->tx_stage[0] == NULL || d->tx_stage[1] == NULL) {
+        d->tx_stage = heap_caps_malloc(d->tx_stage_size,
+                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
+                                           MALLOC_CAP_8BIT);
+        if (d->tx_stage == NULL) {
             ESP_LOGE(TAG, "display bounce buffer alloc failed");
             free(d->fb);
             d->fb = NULL;
-            free(d->tx_stage[0]);
-            free(d->tx_stage[1]);
-            d->tx_stage[0] = NULL;
-            d->tx_stage[1] = NULL;
             return ESP_ERR_NO_MEM;
         }
     } else {
@@ -302,19 +296,14 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             d->fb_external = (d->fb != NULL);
             d->tx_stage_size = 16384;
-            for (int i = 0; i < 2; i++) {
-                d->tx_stage[i] = heap_caps_malloc(
-                    d->tx_stage_size,
-                    MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-            }
-            if (d->tx_stage[0] == NULL || d->tx_stage[1] == NULL) {
+            d->tx_stage = heap_caps_malloc(d->tx_stage_size,
+                                           MALLOC_CAP_INTERNAL |
+                                               MALLOC_CAP_DMA |
+                                               MALLOC_CAP_8BIT);
+            if (d->tx_stage == NULL) {
                 ESP_LOGE(TAG, "display bounce buffer alloc failed");
                 free(d->fb);
                 d->fb = NULL;
-                free(d->tx_stage[0]);
-                free(d->tx_stage[1]);
-                d->tx_stage[0] = NULL;
-                d->tx_stage[1] = NULL;
                 return ESP_ERR_NO_MEM;
             }
         }
@@ -345,6 +334,9 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
 #ifdef CONFIG_BOARD_LCD_BL_ACTIVE_HIGH
         active_high = (CONFIG_BOARD_LCD_BL_ACTIVE_HIGH != 0);
 #endif
+        /* Use full drive strength: some 4-inch modules have a transistor or
+         * LED load on BL_EN, and the default drive can sag on long jumpers. */
+        (void)gpio_set_drive_capability((gpio_num_t)bl, GPIO_DRIVE_CAP_3);
         gpio_set_level(bl, active_high ? 1 : 0);
     }
 
@@ -363,10 +355,8 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
         ESP_LOGE(TAG, "spi_bus_add_device failed: %s", esp_err_to_name(ret));
         free(d->fb);
         d->fb = NULL;
-        free(d->tx_stage[0]);
-        free(d->tx_stage[1]);
-        d->tx_stage[0] = NULL;
-        d->tx_stage[1] = NULL;
+        free(d->tx_stage);
+        d->tx_stage = NULL;
         return ret;
     }
 
@@ -388,11 +378,21 @@ esp_err_t display_init(st7735_t *d, spi_host_device_t host, uint8_t controller,
     st7735_fill(d, ST_BLACK);
     st7735_flush(d);
 
-    ESP_LOGI(TAG, "%s initialised: panel %ux%u (logical %ux%u x%u), spi %u Hz, bgr=%d inv=%d fb=%s",
+    /* Re-assert the backlight after panel reset/init so a module that needs
+     * the enable line stable after power-up always lights. */
+    if (bl >= 0) {
+        bool active_high = true;
+#ifdef CONFIG_BOARD_LCD_BL_ACTIVE_HIGH
+        active_high = (CONFIG_BOARD_LCD_BL_ACTIVE_HIGH != 0);
+#endif
+        gpio_set_level(bl, active_high ? 1 : 0);
+    }
+
+    ESP_LOGI(TAG, "%s initialised: panel %ux%u (logical %ux%u x%u), spi %u Hz, bgr=%d inv=%d fb=%s, bl=%d",
              controller == DISPLAY_CTRL_ST7796S ? "ST7796S" : "ST7735",
              d->panel_width, d->panel_height, d->width, d->height,
              d->ui_scale, (unsigned)clock_hz, (int)bgr, (int)invert,
-             d->fb_external ? "PSRAM" : "internal");
+             d->fb_external ? "PSRAM" : "internal", bl);
     return ESP_OK;
 }
 
@@ -476,14 +476,8 @@ void st7735_fill(st7735_t *d, uint16_t color)
 {
     uint16_t c = bswap16(color);
     uint32_t n = (uint32_t)d->panel_width * d->panel_height;
-    uint32_t n2 = n / 2;
-    uint32_t c2 = (uint32_t)c | ((uint32_t)c << 16);
-    uint32_t *p32 = (uint32_t *)d->fb;
-    for (uint32_t i = 0; i < n2; i++) {
-        p32[i] = c2;
-    }
-    if (n & 1) {
-        d->fb[n - 1] = c;
+    for (uint32_t i = 0; i < n; i++) {
+        d->fb[i] = c;
     }
 }
 
@@ -507,17 +501,6 @@ void st7735_fill_rect(st7735_t *d, int x, int y, int w, int h, uint16_t color)
     const int ph = h * s;
     const int stride = d->panel_width;
     uint16_t c = bswap16(color);
-    if ((px & 1) == 0 && (pw & 1) == 0) {
-        uint32_t c2 = (uint32_t)c | ((uint32_t)c << 16);
-        const int words = pw / 2;
-        for (int row = 0; row < ph; row++) {
-            uint32_t *p = (uint32_t *)&d->fb[(py + row) * stride + px];
-            for (int col = 0; col < words; col++) {
-                p[col] = c2;
-            }
-        }
-        return;
-    }
     for (int row = 0; row < ph; row++) {
         uint16_t *p = &d->fb[(py + row) * stride + px];
         for (int col = 0; col < pw; col++) {
@@ -590,44 +573,15 @@ static void flush_rows_staged(st7735_t *d, int y, int rows)
     cs_low(d);
     dc_data(d);
 
-    spi_transaction_t tx[2];
-    memset(tx, 0, sizeof(tx));
-    bool busy[2] = {false, false};
-    int pending = 0;
     size_t off = 0;
-    int idx = 0;
     while (off < total) {
-        if (busy[idx]) {
-            /* Slots alternate and are reused in order, so the oldest queued
-             * transaction is always this slot. */
-            spi_transaction_t *done = NULL;
-            ESP_ERROR_CHECK(spi_device_get_trans_result(d->spi, &done,
-                                                        portMAX_DELAY));
-            busy[idx] = false;
-            pending--;
-        }
         size_t n = total - off;
         if (n > d->tx_stage_size) {
             n = d->tx_stage_size;
         }
-        memcpy(d->tx_stage[idx], p + off, n);
-        /* spi_master fills rxlength on first use in full-duplex mode, so
-         * clear the reusable descriptor before every queued chunk. */
-        memset(&tx[idx], 0, sizeof(tx[idx]));
-        tx[idx].length = n * 8;
-        tx[idx].tx_buffer = d->tx_stage[idx];
-        ESP_ERROR_CHECK(spi_device_queue_trans(d->spi, &tx[idx],
-                                               portMAX_DELAY));
-        busy[idx] = true;
-        pending++;
+        memcpy(d->tx_stage, p + off, n);
+        spi_tx_dma(d, d->tx_stage, n);
         off += n;
-        idx ^= 1;
-    }
-    while (pending > 0) {
-        spi_transaction_t *done = NULL;
-        ESP_ERROR_CHECK(spi_device_get_trans_result(d->spi, &done,
-                                                    portMAX_DELAY));
-        pending--;
     }
     cs_high(d);
     st7735_bus_unlock();
