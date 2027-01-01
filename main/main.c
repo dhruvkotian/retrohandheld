@@ -1181,6 +1181,17 @@ static void validate_board_pins(void)
         {"TOUCH_DIN", PIN_TOUCH_DIN}, {"TOUCH_DOUT", PIN_TOUCH_DOUT},
         {"TOUCH_IRQ", PIN_TOUCH_IRQ},
 #endif
+#if BOARD_AUDIO_DEV != BOARD_AUDIO_NONE
+        {"AUDIO_BCLK", CONFIG_BOARD_AUDIO_I2S_BCLK},
+        {"AUDIO_WS", CONFIG_BOARD_AUDIO_I2S_WS},
+        {"AUDIO_DOUT", CONFIG_BOARD_AUDIO_I2S_DOUT},
+        {"AUDIO_MCLK", CONFIG_BOARD_AUDIO_I2S_MCLK},
+#if BOARD_AUDIO_DEV == BOARD_AUDIO_ES8311
+        {"ES8311_SDA", CONFIG_BOARD_AUDIO_ES8311_SDA},
+        {"ES8311_SCL", CONFIG_BOARD_AUDIO_ES8311_SCL},
+        {"ES8311_PA", CONFIG_BOARD_AUDIO_ES8311_PA},
+#endif
+#endif
     };
     uint64_t used = 0;
     for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {

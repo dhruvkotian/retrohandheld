@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio.h"
 #include "board_pins.h"
 #include "buttons.h"
 #include "cheats.h"
@@ -197,9 +198,9 @@ void systemMessage(const char *fmt, ...)
 
 void systemOnWriteDataToSoundBuffer(int16_t *finalWave, int length)
 {
-    (void)finalWave;
     if (length > 0) {
         s_audio_samples += (uint32_t)(length / 2);
+        audio_write_samples(finalWave, (size_t)length);
     }
     /* The core calls this ~1.7x per emulated frame on core 0, so this gives
      * button debounce a periodic sampling tick while CPULoop is running. */
@@ -454,6 +455,7 @@ enum {
     MI_LOAD,
     MI_CHEATS,
     MI_FF,
+    MI_VOLUME,
     MI_RESUME,
     MI_EXIT,
     MI_COUNT,
@@ -571,16 +573,18 @@ static void draw_pause_menu(int sel, int slot, const char *status,
              cheatsGroupCount());
     snprintf(lines[MI_FF], sizeof(lines[0]), "Fast-forward: %s",
              s_fast_forward ? "ON" : "OFF");
+    snprintf(lines[MI_VOLUME], sizeof(lines[0]), "Volume: %d%%",
+             audio_get_volume());
     snprintf(lines[MI_RESUME], sizeof(lines[0]), "Resume");
     snprintf(lines[MI_EXIT], sizeof(lines[0]), "Save & Exit");
 
     for (int i = 0; i < MI_COUNT; i++) {
-        int y = 18 + i * 11;
+        int y = 18 + i * 10;
         uint16_t bg = (i == sel) ? ST_BLUE : ST_DARK;
         if (i == sel) {
-            st7735_fill_rect(d, 6, y - 2, 148, 10, ST_BLUE);
+            st7735_fill_rect(d, 6, y - 1, 148, 10, ST_BLUE);
         } else {
-            st7735_fill_rect(d, 6, y - 2, 148, 10, ST_DARK);
+            st7735_fill_rect(d, 6, y - 1, 148, 10, ST_DARK);
         }
         st7735_draw_text(d, 10, y, lines[i], ST_WHITE, bg, 1);
     }
@@ -649,6 +653,12 @@ static void run_pause_menu(void)
                 store_fast_forward();
                 snprintf(status, sizeof(status), "Fast-forward %s",
                          s_fast_forward ? "ON" : "OFF");
+                status_color = ST_GREEN;
+                dirty = true;
+            } else if (sel == MI_VOLUME) {
+                audio_adjust_volume(dir * 5);
+                snprintf(status, sizeof(status), "Volume %d%%",
+                         audio_get_volume());
                 status_color = ST_GREEN;
                 dirty = true;
             }
@@ -725,6 +735,14 @@ static void run_pause_menu(void)
             dirty = true;
             break;
 
+        case MI_VOLUME:
+            audio_adjust_volume(5);
+            snprintf(status, sizeof(status), "Volume %d%%",
+                     audio_get_volume());
+            status_color = ST_GREEN;
+            dirty = true;
+            break;
+
         case MI_RESUME:
             return;
 
@@ -775,6 +793,9 @@ bool gba_runner_run(st7735_t *disp, const char *rom_name,
         return false;
     }
     s_disp = disp;
+    /* Bring up the optional audio hardware before large emulator buffers
+     * fragment internal RAM. Failure leaves audio silent. */
+    audio_init();
     /* Allocate the direct-presentation band only when a game actually
      * starts, so the WiFi portal can use the internal DMA pool while idle. */
     gba_runner_reserve_video();
@@ -846,7 +867,7 @@ bool gba_runner_run(st7735_t *disp, const char *rom_name,
 
     ThreadedRendererStart();
 
-    soundSetSampleRate(47782);
+    soundSetSampleRate(AUDIO_SAMPLE_RATE);
     soundReset();
     rtcEnable(true);
     flashSetSize(flashSize);
@@ -907,15 +928,15 @@ bool gba_runner_run(st7735_t *disp, const char *rom_name,
             espgba_hle_scan();
         }
 
-        /* Pace on emulated audio samples (47872 stereo pairs per second), not
-         * on loop iterations: one emu_run_frame() may cover several frames
-         * when the render worker is behind and dropping frames. In latched
-         * fast-forward mode the clock is removed entirely. */
+        /* Pace on emulated audio samples (AUDIO_SAMPLE_RATE stereo pairs per
+         * second), not on loop iterations: one emu_run_frame() may cover
+         * several frames when the render worker is behind and dropping
+         * frames. In latched fast-forward mode the clock is removed entirely. */
         if (!s_fast_forward) {
             int64_t now = esp_timer_get_time();
             uint32_t samp = s_audio_samples;
             int64_t target = limit_base_us +
-                (int64_t)(samp - limit_base_samp) * 1000000 / 47872;
+                (int64_t)(samp - limit_base_samp) * 1000000 / AUDIO_SAMPLE_RATE;
             if (limit_base_us == 0 || now > target + 50000) {
                 limit_base_us = now;
                 limit_base_samp = samp;

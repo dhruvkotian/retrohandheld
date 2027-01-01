@@ -9,7 +9,8 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 - Save files, save states, cheats, latched fast-forward, in-game pause menu
 - WiFi ROM uploader with on-screen QR code (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
 - No-SD fallback: upload and play a ROM directly from internal flash
-- Configurable board profile (display controller, pins, touch, WiFi) via Kconfig
+- Optional I2S audio output (MAX98357A, PCM5102A, ES8311) with in-game volume control
+- Configurable board profile (display controller, pins, touch, audio, WiFi) via Kconfig
 
 ## Install
 
@@ -93,18 +94,33 @@ All buttons are active-low to GND.
 | Button | Menu | In game | In-game menu |
 |---|---|---|---|
 | Up / Down | Select ROM | D-pad | Select item |
-| Left / Right | — | D-pad | Change state slot / toggle |
-| A / Start | Open ROM / confirm | A / Start | Activate item |
+| Left / Right | — | D-pad | Change slot / toggle FF / volume |
+| A / Start | Open ROM / confirm | A / Start | Activate item / volume +5% |
 | B / Select | Rescan SD / back | B / Select | Resume |
 | L | Open WiFi portal | — | — |
 | R | — | — | — |
 
 - **L + R** opens the in-game menu (pauses emulation).
 - **L + R + Start** flushes the save and restarts to the menu.
-- In-game menu items: save state, load state, cheats, fast-forward, resume,
-  save & exit. Fast-forward is latched ON/OFF and persists in NVS.
+- In-game menu items: save state, load state, cheats, fast-forward, volume,
+  resume, save & exit. Fast-forward is latched ON/OFF and persists in NVS.
+  Volume is 0-100% in 5% steps (default 80%) and also persists in NVS.
 - Touch (4.0" profile) is supported for menu/detail interaction; physical
   buttons remain the primary gameplay and menu controls.
+
+### Audio
+
+Audio output is disabled in the prebuilt images by default
+(`CONFIG_BOARD_AUDIO_NONE`). Rebuild with
+`idf.py menuconfig → Retro Handheld board configuration → Audio Output` and
+select **MAX98357A**, **PCM5102A** (such as 0cm5102/GY-PCM5102 modules), or
+**ES8311**. The firmware drives standard 16-bit stereo I2S at 47.782 kHz
+(800 samples per GBA frame) with software volume control; pin defaults and
+module wiring are in [WIRING.md](WIRING.md).
+
+Direct Bluetooth audio output is not supported by the ESP32-S3: it has
+Bluetooth LE 5.0 only, with no Classic Bluetooth/A2DP and no LE Audio. See
+[WIRING.md](WIRING.md) for an external Bluetooth transmitter note.
 
 ## Hardware and wiring
 
@@ -117,6 +133,8 @@ touch wiring, plus pin defaults and remapping notes.
   `SDA/MOSI`, `SCL`, `BL_EN`, `SDO/MISO`), XPT2046 touch
   (`T_DCLK`, `T_CS`, `T_DIN`, `T_DOUT`, optional `PENIRQ`)
 - **Storage:** microSD breakout on the shared SPI bus (optional)
+- **Audio:** optional I2S output — MAX98357A amplifier, PCM5102A DAC, or ES8311
+  codec with I2C control (disabled by default; see [WIRING.md](WIRING.md))
 
 > **Performance note:** a 480×320 RGB565 frame is 300 KB. Over a single SPI
 > link at 40 MHz the theoretical ceiling is ~16 fps (about 20–30 fps at
@@ -149,8 +167,9 @@ idf.py build flash
 Board configuration lives in `main/Kconfig.projbuild` and `main/board_pins.h`:
 display controller (ST7735/ST7796S), SPI pins and clock, LCD CS/DC/RST/
 backlight/rotation/BGR/invert, SD CS, all ten button pins, touch pins and
-calibration flags, and SoftAP/STA WiFi credentials. Prebuilt images contain
-no WiFi credentials; station mode is opt-in at build time.
+calibration flags, audio output device and I2S/I2C/PA pins, and SoftAP/STA
+WiFi credentials. Prebuilt images contain no WiFi credentials and leave audio
+at `None`; station mode and audio hardware are opt-in at build time.
 
 ### Regenerate release firmware
 

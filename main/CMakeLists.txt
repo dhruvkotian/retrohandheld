@@ -1,10 +1,10 @@
 idf_component_register(
     SRCS "main.c" "st7735.c" "touch.c" "wifi_portal.c" "buttons.c" "sd_card.c"
-         "qr.c" "rom_pack.c" "save.cpp" "cheats.cpp" "gba_runner.cpp"
+         "qr.c" "audio.c" "rom_pack.c" "save.cpp" "cheats.cpp" "gba_runner.cpp"
     INCLUDE_DIRS "."
     REQUIRES fatfs sdmmc esp_driver_sdspi esp_driver_spi esp_driver_gpio vfs
              gba nvs_flash spi_flash esp_partition esp_timer esp_system heap esp_mm
-             esp_wifi esp_http_server esp_event esp_netif lwip
+             esp_driver_i2s esp_driver_i2c esp_wifi esp_http_server esp_event esp_netif lwip
 )
 
 # Keep core-facing headers/ABI identical to the gba component build.

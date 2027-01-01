@@ -3,8 +3,8 @@
 ESP32-S3 N16R8 development module (16 MB flash, 8 MB octal PSRAM).
 
 Two display profiles are supported. Both share the same SPI2 bus, microSD
-wiring, and button layout; they differ only in the LCD controller/panel and
-the optional touch panel.
+wiring, button layout, and optional audio output; they differ only in the LCD
+controller/panel and the optional touch panel.
 
 - **`st7735`** — 1.8" ST7735 160×128 TFT, no touch (default profile)
 - **`st7796s`** — 4.0" ST7796S 480×320 TFT + XPT2046 touch
@@ -112,6 +112,102 @@ Notes:
   retries the mount up to 8 times with progressive backoff. Mount and VFS
   accesses hold the shared SPI2 lock so they never overlap a display flush.
 
+## Audio output (optional)
+
+Audio is disabled by default (`CONFIG_BOARD_AUDIO_NONE`). Select one device in
+`idf.py menuconfig` → **Retro Handheld Board Configuration** → **Audio Output**:
+MAX98357A, PCM5102A, or ES8311. MAX98357A and PCM5102A use only I2S; ES8311
+also needs an I2C control bus. The firmware outputs standard Philips I2S,
+16-bit stereo at 47,782 Hz (800 stereo samples per GBA frame, matching the GBA
+refresh rate) and controls volume in software.
+
+Common I2S pins (defaults, all remappable):
+
+| Signal | ESP32-S3 GPIO | Connect to DAC/amp |
+|---|---|---|
+| BCLK / SCK | GPIO1 | BCLK / BCK |
+| WS / LRC | GPIO2 | LRC / WS / LRCK |
+| DOUT | GPIO48 | DIN / SDIN |
+| MCLK | Not used (`-1`) | Optional; set `CONFIG_BOARD_AUDIO_I2S_MCLK` to a free GPIO |
+| GND | GND | Common ground with the ESP32-S3 |
+
+Avoid GPIO33–37 (octal PSRAM), GPIO39–42 (touch/JTAG), and pins already used
+by the display, SD, buttons, or USB-UART. On some ESP32-S3 boards GPIO48
+drives an onboard RGB LED; remap `CONFIG_BOARD_AUDIO_I2S_DOUT` if needed.
+
+### MAX98357A (I2S class-D amplifier)
+
+| MAX98357A pin | ESP32-S3 / connection |
+|---|---|
+| VIN | 5 V (check module; decouple close to the module) |
+| GND | GND |
+| BCLK | GPIO1 |
+| LRC | GPIO2 |
+| DIN | GPIO48 |
+| GAIN | Module strap for desired gain |
+| SD_MODE | Module strap; selects left/right/mixed mono (see module notes) |
+| OUT+ / OUT- | 4–8 Ω speaker (do not connect either side to GND) |
+
+No MCLK is needed; leave `CONFIG_BOARD_AUDIO_I2S_MCLK=-1`. A clean 5 V supply
+helps avoid audio noise and brownout resets.
+
+### PCM5102A (I2S DAC, 0cm5102 / GY-PCM5102 modules)
+
+| PCM5102A pin | ESP32-S3 / connection |
+|---|---|
+| VIN / VCC | 3.3 V |
+| GND | GND |
+| BCK | GPIO1 |
+| LRCK | GPIO2 |
+| DIN | GPIO48 |
+| SCK | GND for internal PLL (or wire to MCLK GPIO and set config) |
+| FMT | GND (I2S format) |
+| FLT | GND (normal filter latency) |
+| DEMP | GND (de-emphasis off) |
+| XSMT | 3.3 V (unmute; some modules pull this up onboard) |
+| LOUT / ROUT | Line-level output → amplifier or powered speaker |
+
+No MCLK is needed with SCK grounded; leave `CONFIG_BOARD_AUDIO_I2S_MCLK=-1`.
+PCM5102A outputs line level and cannot drive a speaker directly.
+
+### ES8311 (I2S codec with I2C control)
+
+| ES8311 pin | ESP32-S3 / connection |
+|---|---|
+| VDD / DVDD | 3.3 V (follow the module regulator) |
+| GND | GND |
+| BCLK / SCLK | GPIO1 |
+| LRCK / WS | GPIO2 |
+| DIN / DSDIN | GPIO48 |
+| MCLK | Optional; leave unconnected or wire to a configured MCLK GPIO |
+| SDA | GPIO19 (`CONFIG_BOARD_AUDIO_ES8311_SDA`) |
+| SCL | GPIO20 (`CONFIG_BOARD_AUDIO_ES8311_SCL`) |
+| AD0 / address | GND for 7-bit address `0x18` (`CONFIG_BOARD_AUDIO_ES8311_ADDR`) |
+| PA_EN (if module has an amp) | Optional active-high GPIO (`CONFIG_BOARD_AUDIO_ES8311_PA`) |
+| OUTP / OUTN / HP | Analog output → amplifier or headphones |
+
+The firmware configures the ES8311 over I2C as a DAC-only slave. With no MCLK
+pin configured, the codec derives its clock from BCLK (32×fs BCLK for 16-bit
+stereo I2S), so only BCLK/LRC/DIN plus I2C are required. GPIO19/20 are the
+ESP32-S3 native USB pins; they are free when using the board's USB-UART port,
+but remap SDA/SCL if you use native USB. If the codec does not respond on I2C,
+boot continues with silent audio and an error in the log.
+
+### Volume control
+
+Volume is 0–100% (default 80%) and is persisted in NVS (`espgba/vol`). In the
+in-game pause menu, select **Volume** and press Left/Right to change it in 5%
+steps; A/Start adds 5%. The setting is applied in software on the I2S stream.
+
+### Bluetooth audio
+
+Direct Bluetooth audio output is not possible on the ESP32-S3: it has
+Bluetooth LE 5.0 only, with no Classic Bluetooth/A2DP (used by standard
+Bluetooth headphones and speakers) and no LE Audio (which needs Bluetooth 5.2
+isochronous channels and an LC3/LE Audio stack, not provided for ESP32-S3 in
+ESP-IDF 5.4.4). For wireless audio, feed a PCM5102A line output into an
+external Bluetooth transmitter module, or use a classic ESP32 board for A2DP.
+
 ## Buttons
 
 All ten buttons are active-low: wire one side to the GPIO and the other side
@@ -140,15 +236,16 @@ to GND. Internal pull-ups are enabled, so no external resistors are needed.
   - `L + R + Start`: flushes the save and restarts to the menu.
 - In-game menu:
   - `Up/Down` selects an item, `Left/Right` changes the save-state slot
-    (1-5) or toggles fast-forward on the Fast-forward item.
+    (1-5), toggles fast-forward, or adjusts volume by 5% on the Volume item.
   - `A/Start` activates the selected item (Save state, Load state, Cheats,
-    Fast-forward ON/OFF, Resume, Save & Exit).
+    Fast-forward ON/OFF, Volume +5%, Resume, Save & Exit).
   - Cheats submenu: `Up/Down` selects a loaded cheat, `A/Start` toggles it
     live, `B/Select` returns to the game menu.
   - `B/Select` resumes the game.
   - Fast-forward is a latched ON/OFF mode (skips real-time pacing and
     renders every fourth emulated frame); its state is stored in NVS and
     survives reboots. An `FF` badge is shown on the game image when active.
+  - Volume (0-100%, 5% steps) is stored in NVS and restored on boot.
 - SD mount error screen: A or Start retries mounting the card.
 - WiFi portal screen: L or Start leaves the portal and returns to the menu.
 
@@ -170,8 +267,8 @@ idf.py -B build_4in \
   build flash
 ```
 
-For custom wiring or WiFi credentials, run `idf.py menuconfig` and edit the
-board configuration. Do not commit a personal `sdkconfig`.
+For custom wiring, audio hardware, or WiFi credentials, run `idf.py menuconfig`
+and edit the board configuration. Do not commit a personal `sdkconfig`.
 
 ## Filesystem layout
 

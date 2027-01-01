@@ -1385,10 +1385,11 @@
             and 160&times;128 to 480&times;320 pixel displays.
           </p>
           <ul class="status" aria-label="Firmware highlights">
-            <li class="live">V1.1.0 / READY TO FLASH</li>
+            <li class="live">V1.2.0 / READY TO FLASH</li>
             <li>GBA CORE</li>
             <li>ESP-IDF 5.4.4</li>
             <li>WIFI UPLOADER</li>
+            <li>I2S AUDIO</li>
             <li>NO-SD FALLBACK</li>
           </ul>
           <div class="cta">
@@ -1530,7 +1531,7 @@
           <article class="feature reveal">
             <span class="feature-num">01 / CORE</span>
             <h3>Optimized GBA core</h3>
-            <p>ESP-IDF 5.4.4 integration at 240&nbsp;MHz with PIE/SIMD 555&rarr;565 conversion, fast scanline rendering, and audio pacing.</p>
+            <p>ESP-IDF 5.4.4 integration at 240&nbsp;MHz with PIE/SIMD 555&rarr;565 conversion, fast scanline rendering, audio pacing, and optional I2S output (MAX98357A / PCM5102A / ES8311).</p>
           </article>
           <article class="feature reveal">
             <span class="feature-num">02 / SAVES</span>
@@ -1550,12 +1551,12 @@
           <article class="feature reveal">
             <span class="feature-num">05 / MENU</span>
             <h3>Pause menu &amp; fast-forward</h3>
-            <p><kbd>L</kbd> + <kbd>R</kbd> opens the in-game menu for save/load, cheats, fast-forward, resume, and save &amp; exit.</p>
+            <p><kbd>L</kbd> + <kbd>R</kbd> opens the in-game menu for save/load, cheats, fast-forward, volume, resume, and save &amp; exit.</p>
           </article>
           <article class="feature reveal">
             <span class="feature-num">06 / BOARD</span>
             <h3>Configurable board layer</h3>
-            <p>Remap display, SD, button, and touch GPIOs; switch display controller, SPI clock, rotation, BGR, inversion, and WiFi in Kconfig.</p>
+            <p>Remap display, SD, button, touch, and audio GPIOs; switch display controller, SPI clock, rotation, BGR, inversion, audio output, and WiFi in Kconfig.</p>
           </article>
         </div>
       </div>

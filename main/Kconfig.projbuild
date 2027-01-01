@@ -162,6 +162,76 @@ menu "Retro Handheld Board Configuration"
             default n
     endmenu
 
+    menu "Audio Output"
+        choice BOARD_AUDIO_OUTPUT
+            prompt "Audio output device"
+            default BOARD_AUDIO_NONE
+            help
+                Select the I2S audio output hardware. MAX98357A and PCM5102A
+                need only the I2S pins; ES8311 also needs an I2C control bus.
+                Choose None to keep the original silent audio pacing.
+            config BOARD_AUDIO_NONE
+                bool "None (silent audio pacing)"
+            config BOARD_AUDIO_MAX98357
+                bool "MAX98357A I2S class-D amplifier"
+            config BOARD_AUDIO_PCM5102
+                bool "PCM5102A I2S DAC"
+            config BOARD_AUDIO_ES8311
+                bool "ES8311 I2S codec (I2C control)"
+        endchoice
+
+        config BOARD_AUDIO_I2S_BCLK
+            int "I2S BCLK GPIO"
+            range 0 48
+            default 1
+            help
+                Bit clock to the DAC/amp. GPIO33-37 are reserved for octal
+                PSRAM on ESP32-S3 N16R8 modules; choose free pins.
+        config BOARD_AUDIO_I2S_WS
+            int "I2S WS/LRC GPIO"
+            range 0 48
+            default 2
+        config BOARD_AUDIO_I2S_DOUT
+            int "I2S data out (DIN on the DAC/amp) GPIO"
+            range 0 48
+            default 48
+            help
+                On some development boards GPIO48 drives an onboard RGB LED;
+                remap this if needed.
+        config BOARD_AUDIO_I2S_MCLK
+            int "I2S MCLK output GPIO (-1 = unused / derived from BCLK)"
+            range -1 48
+            default -1
+            help
+                Optional master clock output (256 * sample rate). MAX98357A
+                and most PCM5102A breakouts do not need it. Leaving this at -1
+                lets the ES8311 derive its clock from BCLK.
+
+        if BOARD_AUDIO_ES8311
+            config BOARD_AUDIO_ES8311_SDA
+                int "ES8311 I2C SDA GPIO"
+                range 0 48
+                default 19
+                help
+                    GPIO19/20 are the ESP32-S3 native USB pins. They are free
+                    when using the UART/CH34x USB-serial port; remap these if
+                    you use native USB.
+            config BOARD_AUDIO_ES8311_SCL
+                int "ES8311 I2C SCL GPIO"
+                range 0 48
+                default 20
+            config BOARD_AUDIO_ES8311_ADDR
+                hex "ES8311 I2C address (7-bit)"
+                default 0x18
+            config BOARD_AUDIO_ES8311_PA
+                int "ES8311 PA enable GPIO (-1 = none)"
+                range -1 48
+                default -1
+                help
+                    Optional active-high amplifier enable/shutdown pin.
+        endif
+    endmenu
+
     menu "WiFi ROM Uploader"
         config BOARD_WIFI_STA_SSID
             string "WiFi network to join (SSID, empty = SoftAP only)"
