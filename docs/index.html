@@ -1717,6 +1717,32 @@
           </div>
         </div>
 
+        <div class="panel wiring-block reveal" style="margin-top:22px">
+          <h3>MAX98357A I2S amp (optional)</h3>
+          <table class="pin-table">
+            <caption>PREBUILT AUDIO DRIVER &middot; RUNTIME AUDIO OFF BY DEFAULT</caption>
+            <thead>
+              <tr><th>MAX98357A PIN</th><th>ESP32-S3</th><th>NOTES</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>VIN</td><td>5 V</td><td>Clean, decoupled supply close to the module</td></tr>
+              <tr><td>GND</td><td>GND</td><td>Common ground; keep the return short</td></tr>
+              <tr><td>BCLK</td><td>GPIO1</td><td><code>CONFIG_BOARD_AUDIO_I2S_BCLK</code></td></tr>
+              <tr><td>LRC</td><td>GPIO2</td><td><code>CONFIG_BOARD_AUDIO_I2S_WS</code></td></tr>
+              <tr><td>DIN</td><td>GPIO3</td><td><code>CONFIG_BOARD_AUDIO_I2S_DOUT</code></td></tr>
+              <tr><td>GAIN</td><td>Module strap</td><td>Sets gain; see module notes</td></tr>
+              <tr><td>SD_MODE</td><td>Module strap</td><td>Selects left/right/mixed mono</td></tr>
+              <tr><td>OUT+ / OUT&minus;</td><td>4&ndash;8 &Omega; speaker</td><td>Do not connect either side to GND</td></tr>
+            </tbody>
+          </table>
+          <p class="wiring-note">
+            No MCLK is required; leave <code>CONFIG_BOARD_AUDIO_I2S_MCLK=-1</code>.
+            Enable audio on the device in <strong>Settings &rarr; Audio</strong>, then adjust
+            <strong>Settings &rarr; Volume</strong>. PCM5102A and ES8311 pinouts are in
+            <a href="https://github.com/dhruvkotian/retrohandheld/blob/main/WIRING.md" target="_blank" rel="noopener">WIRING.md</a>.
+          </p>
+        </div>
+
         <div class="section-head reveal" style="margin-top:54px;margin-bottom:12px">
           <div class="section-top">
             <span class="section-num">05</span>
@@ -1850,6 +1876,7 @@
           <a href="https://github.com/dhruvkotian/retrohandheld" target="_blank" rel="noopener">GitHub ↗</a>
           <a href="https://github.com/dhruvkotian/retrohandheld#readme" target="_blank" rel="noopener">README ↗</a>
           <a href="https://github.com/dhruvkotian/retrohandheld/blob/main/WIRING.md" target="_blank" rel="noopener">Wiring ↗</a>
+          <a href="https://github.com/dhruvkotian/retrohandheld/releases" target="_blank" rel="noopener">Releases ↗</a>
           <a href="https://github.com/dhruvkotian/retrohandheld/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0 ↗</a>
           <a href="#top">Ascend ↑</a>
         </div>

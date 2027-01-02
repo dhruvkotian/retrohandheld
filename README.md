@@ -37,7 +37,8 @@ The flasher is built from the `docs/` folder and deployed by GitHub Actions
 
 ### Command line
 
-Prebuilt images are committed under `docs/firmware/<profile>/`:
+Prebuilt images are committed under `docs/firmware/<profile>/` and attached to
+GitHub Releases:
 
 | Profile | Display | Touch |
 |---|---|---|
