@@ -129,13 +129,15 @@ Common I2S pins (defaults, all remappable):
 |---|---|---|
 | BCLK / SCK | GPIO1 | BCLK / BCK |
 | WS / LRC | GPIO2 | LRC / WS / LRCK |
-| DOUT | GPIO48 | DIN / SDIN |
+| DOUT | GPIO3 | DIN / SDIN |
 | MCLK | Not used (`-1`) | Optional; set `CONFIG_BOARD_AUDIO_I2S_MCLK` to a free GPIO |
 | GND | GND | Common ground with the ESP32-S3 |
 
 Avoid GPIO33–37 (octal PSRAM), GPIO39–42 (touch/JTAG), and pins already used
-by the display, SD, buttons, or USB-UART. On some ESP32-S3 boards GPIO48
-drives an onboard RGB LED; remap `CONFIG_BOARD_AUDIO_I2S_DOUT` if needed.
+by the display, SD, buttons, or USB-UART. GPIO3 is used as the default DOUT
+because many ESP32-S3 development boards drive an onboard RGB LED from
+GPIO48. GPIO3 is a strapping pin; the firmware logs a harmless warning, and
+you can remap `CONFIG_BOARD_AUDIO_I2S_DOUT` to any free GPIO if needed.
 
 ### MAX98357A (I2S class-D amplifier)
 
@@ -145,13 +147,17 @@ drives an onboard RGB LED; remap `CONFIG_BOARD_AUDIO_I2S_DOUT` if needed.
 | GND | GND |
 | BCLK | GPIO1 |
 | LRC | GPIO2 |
-| DIN | GPIO48 |
+| DIN | GPIO3 |
 | GAIN | Module strap for desired gain |
 | SD_MODE | Module strap; selects left/right/mixed mono (see module notes) |
 | OUT+ / OUT- | 4–8 Ω speaker (do not connect either side to GND) |
 
-No MCLK is needed; leave `CONFIG_BOARD_AUDIO_I2S_MCLK=-1`. A clean 5 V supply
-helps avoid audio noise and brownout resets.
+No MCLK is needed; leave `CONFIG_BOARD_AUDIO_I2S_MCLK=-1`. The MAX98357A is a
+class-D amplifier: use a clean, well-decoupled 5 V supply and keep the
+ground return short and close to the ESP32-S3 and display. Long shared ground
+leads or a noisy supply can couple switching noise into the speaker and
+cause display glitches; if that happens, disconnect the amp and fix the
+power/ground wiring before enabling audio in the build.
 
 ### PCM5102A (I2S DAC, 0cm5102 / GY-PCM5102 modules)
 
@@ -161,7 +167,7 @@ helps avoid audio noise and brownout resets.
 | GND | GND |
 | BCK | GPIO1 |
 | LRCK | GPIO2 |
-| DIN | GPIO48 |
+| DIN | GPIO3 |
 | SCK | GND for internal PLL (or wire to MCLK GPIO and set config) |
 | FMT | GND (I2S format) |
 | FLT | GND (normal filter latency) |
@@ -180,7 +186,7 @@ PCM5102A outputs line level and cannot drive a speaker directly.
 | GND | GND |
 | BCLK / SCLK | GPIO1 |
 | LRCK / WS | GPIO2 |
-| DIN / DSDIN | GPIO48 |
+| DIN / DSDIN | GPIO3 |
 | MCLK | Optional; leave unconnected or wire to a configured MCLK GPIO |
 | SDA | GPIO19 (`CONFIG_BOARD_AUDIO_ES8311_SDA`) |
 | SCL | GPIO20 (`CONFIG_BOARD_AUDIO_ES8311_SCL`) |

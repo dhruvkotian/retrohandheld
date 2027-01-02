@@ -194,10 +194,12 @@ menu "Retro Handheld Board Configuration"
         config BOARD_AUDIO_I2S_DOUT
             int "I2S data out (DIN on the DAC/amp) GPIO"
             range 0 48
-            default 48
+            default 3
             help
-                On some development boards GPIO48 drives an onboard RGB LED;
-                remap this if needed.
+                GPIO3 is a strapping pin but is otherwise free on common
+                ESP32-S3 N16R8 boards. GPIO48 is avoided by default because
+                many development boards drive an onboard RGB LED from it;
+                remap this if your wiring uses a different pin.
         config BOARD_AUDIO_I2S_MCLK
             int "I2S MCLK output GPIO (-1 = unused / derived from BCLK)"
             range -1 48
