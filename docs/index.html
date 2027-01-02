@@ -1505,8 +1505,9 @@
           <strong>Before the ritual:</strong> use a USB <em>data</em> cable and a stable 5&nbsp;V supply.
           Erasing the flash removes any ROM stored in the internal flash partition, so keep the
           original <code>.gba</code> file to upload again. Prebuilt images target 16&nbsp;MB QIO flash
-          and 8&nbsp;MB octal PSRAM modules and leave optional I2S audio disabled
-          (<code>CONFIG_BOARD_AUDIO_NONE</code>); rebuild to select MAX98357A, PCM5102A, or ES8311.
+          and 8&nbsp;MB octal PSRAM modules and include the MAX98357A I2S driver with runtime audio
+          OFF by default; enable it in <strong>Settings &rarr; Audio</strong>. Rebuild to select
+          PCM5102A, ES8311, or no audio hardware.
           Manual flashing:
           <code>./scripts/flash.sh st7796s /dev/ttyACM0</code>,
           or add <code>--merged</code> to write the single merged image.
@@ -1563,7 +1564,7 @@
           <article class="feature reveal">
             <span class="feature-num">07 / SHELL</span>
             <h3>Main menu, settings &amp; gallery</h3>
-            <p>Boots to Game Library, Core Manager, Settings (volume, PWM brightness, and WiFi scan/manual setup), and a BMP screenshot gallery. Capture gameplay frames from the pause menu to <code>/screenshots/</code>.</p>
+            <p>Boots to Game Library, Core Manager, Settings (audio on/off, volume, PWM brightness, and WiFi scan/manual setup), and a BMP screenshot gallery. Capture gameplay frames from the pause menu to <code>/screenshots/</code>.</p>
           </article>
           <article class="feature reveal">
             <span class="feature-num">08 / RECOVERY</span>
@@ -1631,7 +1632,7 @@
               <div><span>Menu: back</span><span><kbd>B</kbd></span></div>
               <div><span>Menu: rescan SD / gallery / core sync</span><span><kbd>SELECT</kbd></span></div>
               <div><span>Library: open WiFi portal</span><span><kbd>L</kbd></span></div>
-              <div><span>Settings: adjust value / open WiFi</span><span><kbd>LEFT</kbd> <kbd>RIGHT</kbd> / <kbd>A</kbd></span></div>
+              <div><span>Settings: toggle audio / adjust value / open WiFi</span><span><kbd>LEFT</kbd> <kbd>RIGHT</kbd> / <kbd>A</kbd></span></div>
               <div><span>WiFi setup: scan / manual / forget</span><span><kbd>SELECT</kbd> / <kbd>L</kbd> / touch</span></div>
               <div><span>Gallery: preview / browse</span><span><kbd>A</kbd> <kbd>LEFT</kbd> <kbd>RIGHT</kbd></span></div>
               <div><span>In game: pause menu / screenshot</span><span><kbd>L</kbd> + <kbd>R</kbd></span></div>

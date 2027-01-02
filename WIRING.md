@@ -116,12 +116,15 @@ Notes:
 
 ## Audio output (optional)
 
-Audio is disabled by default (`CONFIG_BOARD_AUDIO_NONE`). Select one device in
+Prebuilt images include the **MAX98357A** I2S driver but start with runtime
+audio **OFF**; enable it in **Main menu → Settings → Audio**, then adjust
+**Settings → Volume**. No I2S pins are driven until audio is enabled and a
+game starts. Select another device in
 `idf.py menuconfig` → **Retro Handheld Board Configuration** → **Audio Output**:
-MAX98357A, PCM5102A, or ES8311. MAX98357A and PCM5102A use only I2S; ES8311
-also needs an I2C control bus. The firmware outputs standard Philips I2S,
-16-bit stereo at 47,782 Hz (800 stereo samples per GBA frame, matching the GBA
-refresh rate) and controls volume in software.
+MAX98357A, PCM5102A, ES8311, or None. MAX98357A and PCM5102A use only I2S;
+ES8311 also needs an I2C control bus. The firmware outputs standard Philips
+I2S, 16-bit stereo at 47,782 Hz (800 stereo samples per GBA frame, matching
+the GBA refresh rate) and controls volume in software.
 
 Common I2S pins (defaults, all remappable):
 
@@ -157,7 +160,7 @@ class-D amplifier: use a clean, well-decoupled 5 V supply and keep the
 ground return short and close to the ESP32-S3 and display. Long shared ground
 leads or a noisy supply can couple switching noise into the speaker and
 cause display glitches; if that happens, disconnect the amp and fix the
-power/ground wiring before enabling audio in the build.
+power/ground wiring before enabling audio in Settings or rebuilding.
 
 ### PCM5102A (I2S DAC, 0cm5102 / GY-PCM5102 modules)
 
@@ -201,12 +204,17 @@ ESP32-S3 native USB pins; they are free when using the board's USB-UART port,
 but remap SDA/SCL if you use native USB. If the codec does not respond on I2C,
 boot continues with silent audio and an error in the log.
 
-### Volume control
+### Audio toggle and volume control
 
-Volume is 0–100% (default 80%) and is persisted in NVS (`espgba/vol`). Adjust
-it in **Main menu → Settings → Volume** (Left/Right, or the on-screen −/+
-buttons) or in the in-game pause menu in 5% steps. The setting is applied in
-software on the I2S stream.
+Audio is OFF by default and can be enabled or disabled at runtime from
+**Main menu → Settings → Audio** (Left/Right sets OFF/ON, A/Start toggles, or
+tap the row). The choice is persisted in NVS (`espgba/audio_on`). While audio
+is OFF, the Volume row is disabled and in-game volume keys are ignored.
+
+When audio is ON, volume is 0–100% (default 80%) and is persisted in NVS
+(`espgba/vol`). Adjust it in **Main menu → Settings → Volume** (Left/Right, or
+the on-screen −/+ buttons) or in the in-game pause menu in 5% steps. The
+setting is applied in software on the I2S stream.
 
 Brightness is 10–100% (default 100%) and is persisted in NVS
 (`espgba/bright`). Adjust it in **Main menu → Settings → Brightness**. On
@@ -249,9 +257,10 @@ to GND. Internal pull-ups are enabled, so no external resistors are needed.
   B returns to the main menu, Select rescans the SD card, and L opens the
   WiFi upload portal.
 - Detail: A or Start launches the game, B returns to the library.
-- Settings: Up/Down selects Volume or Brightness, Left/Right adjusts the
-  selected value by 5%, B returns to the main menu. Both values are stored
-  in NVS and restored on boot.
+- Settings: Up/Down selects Audio, Volume, Brightness, or WiFi. On Audio,
+  Left/Right sets OFF/ON and A/Start toggles it; Volume and Brightness adjust
+  by 5% with Left/Right (Volume only while Audio is ON). B returns to the main
+  menu. Values are stored in NVS and restored on boot.
 - Gallery: Up/Down selects a screenshot, A/Start opens the preview,
   Left/Right browses previews, B returns, and Select rescans `/screenshots/`
   (remounting the SD card if it was lost). Screenshots are saved as

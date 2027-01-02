@@ -812,7 +812,13 @@ static void draw_pause_menu(const char *status, uint16_t status_col)
     st7735_draw_text_trans(d, 8, y, line, RGB565(236, 242, 255), 1);
     y += 16;
     st7735_fill_rect(d, 8, y - 4, w - 16, 1, RGB565(34, 57, 99));
-    snprintf(line, sizeof(line), "Volume: %d%%", audio_get_volume());
+    if (!audio_hardware_available()) {
+        snprintf(line, sizeof(line), "Volume: N/A");
+    } else if (!audio_is_enabled()) {
+        snprintf(line, sizeof(line), "Volume: OFF");
+    } else {
+        snprintf(line, sizeof(line), "Volume: %d%%", audio_get_volume());
+    }
     st7735_draw_text_trans(d, 8, y, line, RGB565(255, 208, 96), 1);
     y += 12;
     snprintf(line, sizeof(line), "Touch pad: %s",
@@ -835,6 +841,24 @@ static void draw_pause_menu(const char *status, uint16_t status_col)
     };
     draw_pause_bar(wide, compact, 5);
     st7735_flush(d);
+}
+
+static void pause_audio_adjust(int delta, char *status, size_t status_len,
+                               uint16_t *color)
+{
+    if (!audio_hardware_available()) {
+        snprintf(status, status_len, "Audio unavailable");
+        *color = RGB565(255, 96, 112);
+        return;
+    }
+    if (!audio_is_enabled()) {
+        snprintf(status, status_len, "Enable audio in Settings");
+        *color = RGB565(255, 208, 96);
+        return;
+    }
+    audio_adjust_volume(delta);
+    snprintf(status, status_len, "Volume %d%%", audio_get_volume());
+    *color = RGB565(64, 220, 142);
 }
 
 static bool snapshot_clean_frame(void)
@@ -877,16 +901,10 @@ static bool run_pause_menu(void)
             return true;
         }
         if (ev == BTN_L) {
-            audio_adjust_volume(-5);
-            snprintf(status, sizeof(status), "Volume %d%%",
-                     audio_get_volume());
-            status_col = RGB565(64, 220, 142);
+            pause_audio_adjust(-5, status, sizeof(status), &status_col);
             dirty = true;
         } else if (ev == BTN_R) {
-            audio_adjust_volume(5);
-            snprintf(status, sizeof(status), "Volume %d%%",
-                     audio_get_volume());
-            status_col = RGB565(64, 220, 142);
+            pause_audio_adjust(5, status, sizeof(status), &status_col);
             dirty = true;
         } else if (ev == BTN_A || ev == BTN_START) {
             char name[64] = "";
@@ -913,16 +931,12 @@ static bool run_pause_menu(void)
             if (touched && !touch_prev) {
                 int b = pause_bar_hit(tx, ty, 5);
                 if (b == 0) {
-                    audio_adjust_volume(-5);
-                    snprintf(status, sizeof(status), "Volume %d%%",
-                             audio_get_volume());
-                    status_col = RGB565(64, 220, 142);
+                    pause_audio_adjust(-5, status, sizeof(status),
+                                       &status_col);
                     dirty = true;
                 } else if (b == 1) {
-                    audio_adjust_volume(5);
-                    snprintf(status, sizeof(status), "Volume %d%%",
-                             audio_get_volume());
-                    status_col = RGB565(64, 220, 142);
+                    pause_audio_adjust(5, status, sizeof(status),
+                                       &status_col);
                     dirty = true;
                 } else if (b == 2) {
                     char name[64] = "";

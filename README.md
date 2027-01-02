@@ -5,7 +5,7 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 
 - Prebuilt firmware for two board profiles
 - Browser web flasher (ESP Web Tools) and one-command `esptool` script
-- Main menu with Game Library, Core Manager, Settings (volume, brightness, and WiFi), and Gallery
+- Main menu with Game Library, Core Manager, Settings (audio, volume, brightness, and WiFi), and Gallery
 - Modular loadable emulator cores: freestanding PIE cores execute from PSRAM through a stable host ABI, with installable `.core.zip` packages from SD or a remote catalog
 - Built-in GBA core plus installable Game Boy / Game Boy Color (Peanut-GB), NES (Nofrendo), Sega Master System / Game Gear / SG-1000 (SMS Plus), and Atari 2600 (Stella) cores
 - Screenshot capture from the in-game pause menu to `/screenshots/` on SD
@@ -13,7 +13,7 @@ A self-contained Game Boy Advance handheld built on an ESP32-S3 (16 MB flash,
 - Save files, save states, cheats, latched fast-forward, in-game pause menu
 - WiFi ROM and core package uploader with on-screen QR code (built-in SoftAP, or station mode on your own 2.4 GHz WiFi)
 - No-SD fallback: upload and play a ROM directly from internal flash
-- Optional I2S audio output (MAX98357A, PCM5102A, ES8311) with volume control
+- Runtime-selectable I2S audio output (MAX98357A, PCM5102A, ES8311) with volume control
 - Backlight PWM brightness control with NVS persistence
 - Runtime microSD loss detection, safe unmount/remount, and explicit error reporting
 - Configurable board profile (display controller, pins, touch, audio, WiFi) via Kconfig
@@ -135,18 +135,21 @@ All buttons are active-low to GND.
 
 | Button | Main menu / lists | Settings | Game Library / Gallery | In game | In-game menu |
 |---|---|---|---|---|---|
-| Up / Down | Select item / row | Select Volume, Brightness, or WiFi | Select ROM / screenshot | D-pad | Select item |
+| Up / Down | Select item / row | Select Audio, Volume, Brightness, or WiFi | Select ROM / screenshot | D-pad | Select item |
 | Left / Right | — | Adjust value (−/+5%) | — | D-pad | Change slot / FF / volume |
-| A / Start | Open / view / confirm | Open WiFi setup (on WiFi row) | Open detail / view image | A / Start | Activate item / volume +5% |
+| A / Start | Open / view / confirm | Toggle audio / open WiFi setup | Open detail / view image | A / Start | Activate item / volume +5% |
 | B | Back / Home | Back to main menu | Back to main menu | B / Select | Resume |
 | Select | — | — | Rescan SD / gallery | — | Resume |
 | L | — | — | Open WiFi portal (library) | — | — |
 | R | — | — | — | — | — |
 
-- **Main menu:** Game Library, Core Manager, Settings (Volume, Brightness, and WiFi), and Gallery.
-- **Settings:** Volume (0–100%) and Brightness (10–100%) adjust in 5% steps;
-  both persist in NVS (`espgba/vol`, `espgba/bright`). Brightness drives the
-  LCD backlight with PWM when the pin supports it. The **WiFi** row opens
+- **Main menu:** Game Library, Core Manager, Settings (Audio, Volume, Brightness, and WiFi), and Gallery.
+- **Settings:** **Audio** toggles audio output ON/OFF and persists in NVS
+  (`espgba/audio_on`); it is OFF by default. **Volume** (0–100%) is only
+  adjustable while Audio is ON and persists in NVS (`espgba/vol`).
+  **Brightness** (10–100%) adjusts in 5% steps and persists in NVS
+  (`espgba/bright`); brightness drives the LCD backlight with PWM when the pin
+  supports it. The **WiFi** row opens
   on-device setup: **Scan** lists nearby 2.4 GHz networks; **Manual** opens a
   touch/button keyboard for SSID and password; **Forget** clears the saved
   network. Credentials are tested before being saved to NVS
@@ -159,7 +162,8 @@ All buttons are active-low to GND.
   fast-forward, volume, resume, save & exit. Selecting **Screenshot** saves
   the current gameplay frame as `/screenshots/shot_NNNN.bmp`.
   Fast-forward is latched ON/OFF and persists in NVS. Volume is 0-100% in 5%
-  steps (default 80%) and also persists in NVS.
+  steps (default 80%) and also persists in NVS. Volume keys are ignored while
+  audio is OFF; enable it in Settings first.
 - Touch (4.0" profile) is supported for all menu, Core Manager, settings,
   gallery, detail, and portal screens; physical buttons remain the primary
   gameplay controls. External cores also support an optional touch gamepad
@@ -167,11 +171,13 @@ All buttons are active-low to GND.
 
 ### Audio
 
-Audio output is disabled in the prebuilt images by default
-(`CONFIG_BOARD_AUDIO_NONE`). Rebuild with
-`idf.py menuconfig → Retro Handheld board configuration → Audio Output` and
-select **MAX98357A**, **PCM5102A** (such as 0cm5102/GY-PCM5102 modules), or
-**ES8311**. The firmware drives standard 16-bit stereo I2S at 47.782 kHz
+Prebuilt images include the **MAX98357A** I2S output driver, but runtime
+audio is **OFF by default**: enable it in **Settings → Audio**, then adjust
+**Settings → Volume**. No I2S output is started until audio is enabled and a
+game is launched. Rebuild with `idf.py menuconfig → Retro Handheld board
+configuration → Audio Output` and select **PCM5102A** (such as
+0cm5102/GY-PCM5102 modules), **ES8311**, or **None** if you use different
+hardware. The firmware drives standard 16-bit stereo I2S at 47.782 kHz
 (800 samples per GBA frame) with software volume control; pin defaults and
 module wiring are in [WIRING.md](WIRING.md).
 
@@ -248,9 +254,10 @@ Board configuration lives in `main/Kconfig.projbuild` and `main/board_pins.h`:
 display controller (ST7735/ST7796S), SPI pins and clock, LCD CS/DC/RST/
 backlight/rotation/BGR/invert, SD CS, all ten button pins, touch pins and
 calibration flags, audio output device and I2S/I2C/PA pins, and SoftAP/STA
-WiFi credentials. Prebuilt images contain no WiFi credentials and leave audio
-at `None`; station WiFi can be configured at runtime through the portal, and
-audio hardware is opt-in at build time.
+WiFi credentials. Prebuilt images contain no WiFi credentials and include the
+MAX98357A driver with runtime audio OFF by default; enable it in
+**Settings → Audio**. Station WiFi can be configured at runtime through the
+device or portal.
 
 ### Regenerate release firmware
 

@@ -607,6 +607,24 @@ static void run_cheats_menu(void)
     }
 }
 
+static void pause_audio_adjust(int delta, char *status,
+                               size_t status_len, uint16_t *color)
+{
+    if (!audio_hardware_available()) {
+        snprintf(status, status_len, "Audio unavailable");
+        *color = ST_RED;
+        return;
+    }
+    if (!audio_is_enabled()) {
+        snprintf(status, status_len, "Enable audio in Settings");
+        *color = ST_YELLOW;
+        return;
+    }
+    audio_adjust_volume(delta);
+    snprintf(status, status_len, "Volume %d%%", audio_get_volume());
+    *color = ST_GREEN;
+}
+
 static void draw_pause_menu(int sel, int slot, const char *status,
                             uint16_t status_color)
 {
@@ -629,8 +647,14 @@ static void draw_pause_menu(int sel, int slot, const char *status,
              cheatsGroupCount());
     snprintf(lines[MI_FF], sizeof(lines[0]), "Fast-forward: %s",
              s_fast_forward ? "ON" : "OFF");
-    snprintf(lines[MI_VOLUME], sizeof(lines[0]), "Volume: %d%%",
-             audio_get_volume());
+    if (!audio_hardware_available()) {
+        snprintf(lines[MI_VOLUME], sizeof(lines[0]), "Volume: N/A");
+    } else if (!audio_is_enabled()) {
+        snprintf(lines[MI_VOLUME], sizeof(lines[0]), "Volume: OFF");
+    } else {
+        snprintf(lines[MI_VOLUME], sizeof(lines[0]), "Volume: %d%%",
+                 audio_get_volume());
+    }
     snprintf(lines[MI_RESUME], sizeof(lines[0]), "Resume");
     snprintf(lines[MI_EXIT], sizeof(lines[0]), "Save & Exit");
 
@@ -713,10 +737,8 @@ static void run_pause_menu(void)
                 status_color = ST_GREEN;
                 dirty = true;
             } else if (sel == MI_VOLUME) {
-                audio_adjust_volume(dir * 5);
-                snprintf(status, sizeof(status), "Volume %d%%",
-                         audio_get_volume());
-                status_color = ST_GREEN;
+                pause_audio_adjust(dir * 5, status, sizeof(status),
+                                   &status_color);
                 dirty = true;
             }
             continue;
@@ -822,10 +844,7 @@ static void run_pause_menu(void)
             break;
 
         case MI_VOLUME:
-            audio_adjust_volume(5);
-            snprintf(status, sizeof(status), "Volume %d%%",
-                     audio_get_volume());
-            status_color = ST_GREEN;
+            pause_audio_adjust(5, status, sizeof(status), &status_color);
             dirty = true;
             break;
 

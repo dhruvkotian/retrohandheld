@@ -23,6 +23,7 @@ static const char *TAG = "audio";
 
 #define AUDIO_NVS_NS "espgba"
 #define AUDIO_NVS_VOLUME "vol"
+#define AUDIO_NVS_ENABLED "audio_on"
 #define AUDIO_DEFAULT_VOLUME 80
 
 /* Ring buffer in PSRAM: ~86 ms at 47.782 kHz stereo 16-bit. The producer is the
@@ -33,7 +34,8 @@ static const char *TAG = "audio";
 #define AUDIO_SILENCE_BYTES 1920u /* 10 ms of stereo 16-bit silence */
 
 static volatile uint8_t s_volume = AUDIO_DEFAULT_VOLUME;
-static bool s_volume_loaded;
+static volatile bool s_enabled;
+static bool s_prefs_loaded;
 
 #if BOARD_AUDIO_DEV != BOARD_AUDIO_NONE
 static i2s_chan_handle_t s_tx;
@@ -50,17 +52,22 @@ static bool s_audio_init_tried;
 static TaskHandle_t s_audio_task;
 #endif
 
-static void load_volume(void)
+static void load_prefs(void)
 {
-    if (s_volume_loaded) {
+    if (s_prefs_loaded) {
         return;
     }
-    s_volume_loaded = true;
+    s_prefs_loaded = true;
+    s_enabled = false;
     nvs_handle_t h;
     if (nvs_open(AUDIO_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         uint8_t v = AUDIO_DEFAULT_VOLUME;
         if (nvs_get_u8(h, AUDIO_NVS_VOLUME, &v) == ESP_OK && v <= 100) {
             s_volume = v;
+        }
+        uint8_t en = 0;
+        if (nvs_get_u8(h, AUDIO_NVS_ENABLED, &en) == ESP_OK && en <= 1) {
+            s_enabled = en != 0;
         }
         nvs_close(h);
     }
@@ -76,15 +83,57 @@ static void store_volume(void)
     }
 }
 
+static void store_enabled(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(AUDIO_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, AUDIO_NVS_ENABLED, s_enabled ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+bool audio_hardware_available(void)
+{
+#if BOARD_AUDIO_DEV != BOARD_AUDIO_NONE
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool audio_is_enabled(void)
+{
+    load_prefs();
+    return audio_hardware_available() && s_enabled;
+}
+
+void audio_set_enabled(bool enabled)
+{
+    load_prefs();
+    if (!audio_hardware_available()) {
+        return;
+    }
+    if (s_enabled == enabled) {
+        return;
+    }
+    s_enabled = enabled;
+    store_enabled();
+    ESP_LOGI(TAG, "audio %s", enabled ? "enabled" : "disabled");
+}
+
 int audio_get_volume(void)
 {
-    load_volume();
+    load_prefs();
     return (int)s_volume;
 }
 
 void audio_set_volume(int percent)
 {
-    load_volume();
+    load_prefs();
+    if (!audio_is_enabled()) {
+        return;
+    }
     if (percent < 0) {
         percent = 0;
     } else if (percent > 100) {
@@ -100,6 +149,9 @@ void audio_set_volume(int percent)
 
 void audio_adjust_volume(int delta)
 {
+    if (!audio_is_enabled()) {
+        return;
+    }
     audio_set_volume(audio_get_volume() + delta);
 }
 
@@ -279,8 +331,19 @@ static void audio_task(void *arg)
     (void)arg;
     size_t written = 0;
     while (1) {
-        uint32_t rd = s_rd;
         uint32_t wr = __atomic_load_n(&s_wr, __ATOMIC_ACQUIRE);
+        if (!s_enabled) {
+            /* Audio disabled at runtime: drop queued samples and keep the
+             * I2S link alive with silence so the amp stays quiet. */
+            __atomic_store_n(&s_rd, wr, __ATOMIC_RELEASE);
+            memset(s_out, 0, AUDIO_SILENCE_BYTES);
+            if (i2s_channel_write(s_tx, s_out, AUDIO_SILENCE_BYTES,
+                                  &written, portMAX_DELAY) != ESP_OK) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            continue;
+        }
+        uint32_t rd = s_rd;
         uint32_t avail = wr - rd;
         if (avail < 4u) {
             /* Wait a little for the next emulated frame before injecting
@@ -382,8 +445,13 @@ static bool audio_i2s_start(void)
 
 void audio_init(void)
 {
-    load_volume();
+    load_prefs();
     if (s_audio_init_tried) {
+        return;
+    }
+    if (!audio_is_enabled()) {
+        ESP_LOGI(TAG, "output=%s disabled (enable in Settings > Audio)",
+                 audio_device_name());
         return;
     }
     s_audio_init_tried = true;
@@ -439,7 +507,7 @@ void audio_init(void)
         s_tx = NULL;
         return;
     }
-    ESP_LOGI(TAG, "output=%s i2s BCLK=%d WS=%d DOUT=%d MCLK=%d volume=%d%%",
+    ESP_LOGI(TAG, "output=%s enabled, i2s BCLK=%d WS=%d DOUT=%d MCLK=%d volume=%d%%",
              audio_device_name(),
              CONFIG_BOARD_AUDIO_I2S_BCLK, CONFIG_BOARD_AUDIO_I2S_WS,
              CONFIG_BOARD_AUDIO_I2S_DOUT, CONFIG_BOARD_AUDIO_I2S_MCLK,
@@ -448,7 +516,7 @@ void audio_init(void)
 
 void audio_write_samples(const int16_t *samples, size_t count)
 {
-    if (!s_audio_ready || samples == NULL || count < 2) {
+    if (!s_audio_ready || !s_enabled || samples == NULL || count < 2) {
         return;
     }
     /* Keep the ring frame-aligned: discard a trailing half stereo pair. */
@@ -475,7 +543,7 @@ void audio_write_samples(const int16_t *samples, size_t count)
 
 void audio_init(void)
 {
-    load_volume();
+    load_prefs();
     ESP_LOGI(TAG, "output=none (silent pacing), volume=%d%%",
              (int)s_volume);
 }

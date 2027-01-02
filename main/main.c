@@ -635,28 +635,48 @@ static void draw_home_screen(void)
     present_screen();
 }
 
-#define SETTINGS_ROW_COUNT 3
-#define SETTINGS_ROW_WIFI 2
-static void settings_layout(int *card_y, int *row_h)
+#define SETTINGS_ROW_COUNT 4
+#define SETTINGS_ROW_AUDIO 0
+#define SETTINGS_ROW_VOLUME 1
+#define SETTINGS_ROW_BRIGHTNESS 2
+#define SETTINGS_ROW_WIFI 3
+
+typedef struct {
+    int card_y;
+    int row_h;
+    int gap;
+    int pad;
+} settings_geom_t;
+
+static void settings_layout(settings_geom_t *g)
 {
     int top = UI_LIST_TOP - 2;
-    int card_h = content_bottom() - top;
-    int rh = (card_h - 10) / SETTINGS_ROW_COUNT;
-    if (rh < 20) {
-        rh = 20;
+    int avail = content_bottom() - top;
+    int pad = avail >= 100 ? 4 : 3;
+    int gap = avail >= 100 ? 3 : 2;
+    int rh = (avail - 2 * pad - (SETTINGS_ROW_COUNT - 1) * gap) /
+             SETTINGS_ROW_COUNT;
+    if (rh < 18) {
+        rh = 18;
     }
-    *card_y = top;
-    *row_h = rh;
+    g->card_y = top;
+    g->row_h = rh;
+    g->gap = gap;
+    g->pad = pad;
+}
+
+static int settings_row_y(const settings_geom_t *g, int i)
+{
+    return g->card_y + g->pad + i * (g->row_h + g->gap);
 }
 
 static int settings_row_at(int y)
 {
-    int card_y = 0, row_h = 0;
-    settings_layout(&card_y, &row_h);
-    int start = card_y + 3;
+    settings_geom_t g;
+    settings_layout(&g);
     for (int i = 0; i < SETTINGS_ROW_COUNT; i++) {
-        int y0 = start + i * (row_h + 4);
-        if (y >= y0 && y < y0 + row_h) {
+        int y0 = settings_row_y(&g, i);
+        if (y >= y0 && y < y0 + g.row_h) {
             return i;
         }
     }
@@ -666,42 +686,38 @@ static int settings_row_at(int y)
 static void draw_settings_screen(void)
 {
     static const char *const labels[SETTINGS_ROW_COUNT] = {
-        "VOLUME", "BRIGHTNESS", "WIFI",
+        "AUDIO", "VOLUME", "BRIGHTNESS", "WIFI",
     };
     int w = (int)s_disp.width;
     draw_background();
     draw_header("SETTINGS", NULL);
 
-    int card_y = 0, row_h = 0;
-    settings_layout(&card_y, &row_h);
-    draw_card(6, card_y, w - 12, content_bottom() - card_y);
+    settings_geom_t g;
+    settings_layout(&g);
+    draw_card(6, g.card_y, w - 12, content_bottom() - g.card_y);
 
-    int values[SETTINGS_ROW_COUNT] = { audio_get_volume(), s_brightness, 0 };
-    bool enabled[SETTINGS_ROW_COUNT] = { true, s_disp.bl >= 0, true };
-    uint16_t fill_colors[SETTINGS_ROW_COUNT] = { UI_CYAN, UI_YELLOW,
-                                                 UI_GREEN };
-    int start_y = card_y + 3;
+    bool audio_hw = audio_hardware_available();
+    bool audio_on = audio_is_enabled();
 
     for (int i = 0; i < SETTINGS_ROW_COUNT; i++) {
-        int y = start_y + i * (row_h + 4);
+        int y = settings_row_y(&g, i);
         int x = 9;
         int iw = w - 18;
         bool hi = (i == s_settings_sel);
         if (hi) {
-            st7735_blend_rect(&s_disp, x, y, iw, row_h, UI_SELECT, 225);
-            st7735_fill_rect(&s_disp, x, y, 3, row_h, UI_CYAN);
+            st7735_blend_rect(&s_disp, x, y, iw, g.row_h, UI_SELECT, 225);
+            st7735_fill_rect(&s_disp, x, y, 3, g.row_h, UI_CYAN);
             st7735_fill_rect(&s_disp, x + 3, y, iw - 3, 1,
                              UI_SELECT_EDGE);
         } else {
-            st7735_blend_rect(&s_disp, x, y, iw, row_h,
+            st7735_blend_rect(&s_disp, x, y, iw, g.row_h,
                               RGB565(22, 38, 72), 70);
         }
 
-        int content_h = 8 + 4 + 10;
-        int cy = y + (row_h - content_h) / 2;
-        ui_draw_text(15, cy, labels[i], UI_TEXT,
-                     hi ? UI_SELECT : UI_CARD, 1);
+        int cy = y + 2;
         if (i == SETTINGS_ROW_WIFI) {
+            ui_draw_text(15, cy, labels[i], UI_TEXT,
+                         hi ? UI_SELECT : UI_CARD, 1);
             char ssid[33] = "";
             bool configured = wifi_portal_get_saved(ssid, sizeof(ssid),
                                                     NULL);
@@ -727,38 +743,77 @@ static void draw_settings_screen(void)
             ui_draw_text(w - 15 - vlen * 6, cy, val,
                          configured ? UI_GREEN : UI_MUTED,
                          hi ? UI_SELECT : UI_CARD, 1);
+            int hint_y = y + (g.row_h >= 22 ? 12 : 11);
             int hint_cols = (w - 30) / 6;
-            draw_clipped_text(15, cy + 12, hint_cols,
+            draw_clipped_text(15, hint_y, hint_cols,
                               configured ? "Tap to change or forget"
                                          : "Tap to scan or enter name",
                               UI_MUTED, hi ? UI_SELECT : UI_CARD);
             continue;
         }
 
+        bool row_enabled = true;
+        int percent = 0;
+        uint16_t fill_color = UI_CYAN;
         char val[16];
-        if (enabled[i]) {
-            snprintf(val, sizeof(val), "%d%%", values[i]);
+        bool audio_row = (i == SETTINGS_ROW_AUDIO);
+        if (audio_row) {
+            row_enabled = audio_hw;
+            percent = audio_on ? 100 : 0;
+            fill_color = UI_GREEN;
+            if (!audio_hw) {
+                snprintf(val, sizeof(val), "N/A");
+            } else {
+                snprintf(val, sizeof(val), "%s", audio_on ? "ON" : "OFF");
+            }
+        } else if (i == SETTINGS_ROW_VOLUME) {
+            row_enabled = audio_hw && audio_on;
+            percent = audio_get_volume();
+            fill_color = UI_CYAN;
+            if (row_enabled) {
+                snprintf(val, sizeof(val), "%d%%", percent);
+            } else {
+                snprintf(val, sizeof(val), "N/A");
+            }
         } else {
-            snprintf(val, sizeof(val), "N/A");
+            row_enabled = s_disp.bl >= 0;
+            percent = s_brightness;
+            fill_color = UI_YELLOW;
+            if (row_enabled) {
+                snprintf(val, sizeof(val), "%d%%", percent);
+            } else {
+                snprintf(val, sizeof(val), "N/A");
+            }
         }
+
+        ui_draw_text(15, cy, labels[i],
+                     row_enabled ? UI_TEXT : UI_MUTED,
+                     hi ? UI_SELECT : UI_CARD, 1);
         int vlen = (int)strlen(val);
-        ui_draw_text(w - 15 - vlen * 6, cy, val,
-                     enabled[i] ? fill_colors[i] : UI_MUTED,
+        uint16_t vcol = UI_MUTED;
+        if (row_enabled) {
+            if (audio_row) {
+                vcol = audio_on ? UI_GREEN : UI_MUTED;
+            } else {
+                vcol = fill_color;
+            }
+        }
+        ui_draw_text(w - 15 - vlen * 6, cy, val, vcol,
                      hi ? UI_SELECT : UI_CARD, 1);
 
         int bx = 15;
         int bw = w - 30;
-        int by = cy + 12;
-        int bh = 10;
+        int bh = 8;
+        int by = y + g.row_h - bh - 2;
         st7735_fill_rect(&s_disp, bx, by, bw, bh, UI_TRACK);
         st7735_fill_rect(&s_disp, bx, by, bw, 1, UI_BORDER);
-        if (enabled[i] && values[i] > 0) {
-            int fill = (bw * values[i]) / 100;
+        if (row_enabled && percent > 0) {
+            int fill = (bw * percent) / 100;
             if (fill < 1) {
                 fill = 1;
             }
             st7735_fill_rect(&s_disp, bx, by + 1, fill, bh - 1,
-                             fill_colors[i]);
+                             fill_color);
         }
     }
 
@@ -2513,11 +2568,26 @@ static void portal_exit(void)
     draw_current_screen();
 }
 
+static void settings_toggle_audio(void)
+{
+    if (audio_hardware_available()) {
+        audio_set_enabled(!audio_is_enabled());
+    }
+    draw_settings_screen();
+}
+
 static void settings_adjust(int delta)
 {
-    if (s_settings_sel == 0) {
-        audio_adjust_volume(delta);
-    } else if (s_settings_sel == 1 && s_disp.bl >= 0) {
+    if (s_settings_sel == SETTINGS_ROW_AUDIO) {
+        if (audio_hardware_available() && delta != 0) {
+            audio_set_enabled(delta > 0);
+        }
+    } else if (s_settings_sel == SETTINGS_ROW_VOLUME) {
+        if (audio_hardware_available() && audio_is_enabled()) {
+            audio_adjust_volume(delta);
+        }
+    } else if (s_settings_sel == SETTINGS_ROW_BRIGHTNESS &&
+               s_disp.bl >= 0) {
         brightness_set(s_brightness + delta);
     }
     draw_settings_screen();
@@ -3080,6 +3150,10 @@ static void handle_touch(int x, int y)
                 open_wifi_screen();
                 return;
             }
+            if (row == SETTINGS_ROW_AUDIO) {
+                settings_toggle_audio();
+                return;
+            }
             draw_settings_screen();
         }
         break;
@@ -3594,9 +3668,12 @@ void app_main(void)
                     settings_adjust(-BRIGHTNESS_STEP);
                 } else if (ev == BTN_RIGHT || ev == BTN_R) {
                     settings_adjust(BRIGHTNESS_STEP);
-                } else if ((ev == BTN_A || ev == BTN_START) &&
-                           s_settings_sel == SETTINGS_ROW_WIFI) {
-                    open_wifi_screen();
+                } else if (ev == BTN_A || ev == BTN_START) {
+                    if (s_settings_sel == SETTINGS_ROW_AUDIO) {
+                        settings_toggle_audio();
+                    } else if (s_settings_sel == SETTINGS_ROW_WIFI) {
+                        open_wifi_screen();
+                    }
                 } else if (ev == BTN_B || ev == BTN_SELECT) {
                     s_screen = SCREEN_HOME;
                     draw_home_screen();
